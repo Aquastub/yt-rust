@@ -109,8 +109,8 @@ samples.forEach(
   (button, i) =>
     (button.onclick = () => {
       select(samples, i);
-      $(".meter strong").textContent = ["223", "200–300", "356"][i] + " MB";
-      $(".track div").style.width = [37, 50, 59][i] + "%";
+      $(".meter strong").textContent = ["40–50", "200–300", "356"][i] + " MB";
+      $(".track div").style.width = [8, 50, 59][i] + "%";
       $("#measure").textContent = [
         "Idle working set",
         "Typical working set",
