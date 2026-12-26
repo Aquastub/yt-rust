@@ -162,7 +162,13 @@ impl YtApp {
             if self.watch.is_some() && !self.watch_loading && !self.audio_only_mode {
                 // Always run the GL callback so mpv decodes & uploads frame #1 immediately
                 // (render_into_egui clears the FBO on every load and suppresses blitting until fresh_frame_ready).
-                ui.painter().add(mpv.paint_callback_rounded(rect, radius, radius));
+                // Only remove the corner where the first tab actually meets the video.
+                let joined = !is_fullscreen && !is_shorts && ctx.data(|d| {
+                    d.get_temp::<super::TabBarScrollState>(egui::Id::unique("player_tabs_scroll_state"))
+                        .and_then(|state| state.joined_corner)
+                        .is_some_and(|corner| corner.distance(rect.min) < 1.5)
+                });
+                ui.painter().add(mpv.render_handle().paint_video(rect, radius, radius, joined));
                 // Subtle dip-to-dark fade during Transcript Auto-Cut / AI Cut seeks so jump-cuts feel smooth
                 if !is_shorts
                     && self.autocut.is_active()
