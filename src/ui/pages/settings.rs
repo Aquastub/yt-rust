@@ -1645,7 +1645,7 @@ impl YtApp {
         let m_tab_effect = settings_match_keys(
             words,
             group,
-            &["settings.appearance.tab_effect", "settings.appearance.tab_effect_desc"],
+            &["settings.appearance.tab_effect", "settings.appearance.tab_effect_desc", "settings.appearance.playing_tab_glow", "settings.appearance.tab_glow_color"],
             "Player tab background mirror reflection soft blur efek tab cermin pantulan buram",
         );
         let m_glow = settings_match(
@@ -2207,6 +2207,26 @@ impl YtApp {
                         );
                     },
                 );
+                settings_divider(ui);
+                settings_row(
+                    ui,
+                    i18n::t("settings.appearance.playing_tab_glow"),
+                    None,
+                    |ui| { settings_toggle(ui, &mut self.playing_tab_glow, "playing_tab_glow"); },
+                );
+                if self.playing_tab_glow {
+                    settings_divider(ui);
+                    settings_row(ui, i18n::t("settings.appearance.tab_glow_color"), None, |ui| {
+                        let accent = theme::yt_red_or_accent();
+                        let mut rgb = self.tab_glow_rgb.unwrap_or([accent.r(), accent.g(), accent.b()]);
+                        if ui.color_edit_button_srgb(&mut rgb).changed() {
+                            self.tab_glow_rgb = Some(rgb);
+                        }
+                        if self.tab_glow_rgb.is_some() && settings_pill_btn(ui, i18n::t("common.reset"), None).clicked() {
+                            self.tab_glow_rgb = None;
+                        }
+                    });
+                }
             }
             if m_glow {
                 if count > 0 {
@@ -2389,6 +2409,8 @@ impl YtApp {
             self.set_app_logo(&ctx, crate::model::AppLogo::default());
             self.show_topbar_brand_text = true;
             self.window_material = WindowMaterial::None;
+            self.tab_glow_rgb = None;
+            self.playing_tab_glow = false;
             self.tab_effect = crate::mpv::TabEffect::default();
             self.ambient_mode = AmbientMode::SoftBlur;
             self.ambient_opacity = 0.28;
