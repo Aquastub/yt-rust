@@ -2064,22 +2064,22 @@ pub(super) fn parse_next_metadata(
                 if let Some(mutations) =
                     next["frameworkUpdates"]["entityBatchUpdate"]["mutations"].as_array()
                 {
-                    let matched = like_status_entity_key
-                        .as_deref()
-                        .and_then(|key| {
-                            mutations.iter().find(|m| {
-                                m["entityKey"].as_str() == Some(key)
-                                    && m["payload"]["likeStatusEntity"]["likeStatus"].is_string()
-                            })
-                        })
-                        .or_else(|| {
-                            mutations.iter().find(|m| {
-                                m["payload"]["likeStatusEntity"]["likeStatus"].is_string()
-                            })
-                        });
-                    if let Some(status) =
-                        matched.and_then(|m| m["payload"]["likeStatusEntity"]["likeStatus"].as_str())
-                    {
+                    let mut statuses = mutations.iter().filter_map(|m| {
+                        let status = m["payload"]["likeStatusEntity"]["likeStatus"].as_str()?;
+                        Some((m["entityKey"].as_str(), status))
+                    });
+                    let status = match like_status_entity_key.as_deref() {
+                        Some(key) => statuses
+                            .find(|(entity, _)| *entity == Some(key))
+                            .map(|(_, status)| status),
+                        None => {
+                            // Older responses omit the button's key. Use a status only
+                            // when the response contains a single candidate.
+                            let first = statuses.next().map(|(_, s)| s);
+                            first.filter(|_| statuses.next().is_none())
+                        }
+                    };
+                    if let Some(status) = status {
                         match status {
                             "LIKE" => {
                                 is_liked = true;

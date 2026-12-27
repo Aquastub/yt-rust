@@ -236,6 +236,22 @@ use super::watch::*;
         assert_eq!(likes, "313");
         assert!(liked);
         assert!(!disliked);
+
+        // A refresh can include status entities for other videos. Keep the
+        // watch button's own toggle state when its entity is missing.
+        let mut next = next;
+        next["contents"]["twoColumnWatchNextResults"]["results"]["results"]["contents"][0]
+            ["videoPrimaryInfoRenderer"]["videoActions"]["menuRenderer"]["topLevelButtons"][0]
+            ["segmentedLikeDislikeButtonViewModel"]["likeButtonViewModel"]["likeButtonViewModel"]
+            ["toggleButtonViewModel"]["toggleButtonViewModel"]["isToggled"] = json!(true);
+        next["frameworkUpdates"]["entityBatchUpdate"]["mutations"][0]["entityKey"] = json!("OTHER_VIDEO");
+        next["frameworkUpdates"]["entityBatchUpdate"]["mutations"][0]["payload"]
+            ["likeStatusEntity"]["likeStatus"] = json!("INDIFFERENT");
+
+        let (_, _, _, liked, disliked, _, _, _, _, _, _, _, _, _, _) =
+            parse_next_metadata(&next, "abc12345678");
+        assert!(liked);
+        assert!(!disliked);
     }
 
     #[test]
