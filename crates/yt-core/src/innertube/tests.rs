@@ -3366,3 +3366,62 @@ https://cdn.example/v720.m3u8
         assert_eq!(items[1].title, "Single");
         assert_eq!(items[1].thumbnail_url, "https://example.org/cover.jpg");
     }
+
+    #[test]
+    fn comment_paging_keeps_button_token_separate_from_thread_replies() {
+        let mut items: Vec<_> = (0..20).map(|index| json!({
+            "commentThreadRenderer": {
+                "comment": {"commentRenderer": {
+                    "commentId": format!("comment-{index}"),
+                    "contentText": {"simpleText": "Hello"}
+                }},
+                "replies": {"commentRepliesRenderer": {"contents": [
+                    {"continuationItemRenderer": {"continuationEndpoint": {
+                        "continuationCommand": {"token": "REPLIES"}
+                    }}}
+                ]}}
+            }
+        })).collect();
+        items.push(json!({"continuationItemRenderer": {
+            "button": {"buttonRenderer": {"command": {
+                "continuationCommand": {"token": "PAGE_TWO"}
+            }}}
+        }}));
+        let page = parse_comments_page(&json!({"onResponseReceivedEndpoints": [{
+            "reloadContinuationItemsCommand": {"continuationItems": items}
+        }]}));
+        assert_eq!(page.comments.len(), 20);
+        assert_eq!(page.comments[0].replies_token.as_deref(), Some("REPLIES"));
+        assert_eq!(page.next_token.as_deref(), Some("PAGE_TWO"));
+
+        items.pop();
+        let end = parse_comments_page(&json!({"onResponseReceivedActions": [{
+            "appendContinuationItemsAction": {"continuationItems": items}
+        }]}));
+        assert_eq!(end.next_token, None);
+    }
+
+    #[test]
+    fn comment_paging_reads_section_continuations_and_ignores_empty_tokens() {
+        let page = parse_comments_page(&json!({"continuationContents": {
+            "itemSectionContinuation": {
+                "contents": [{"commentRenderer": {
+                    "commentId": "comment-21", "contentText": {"simpleText": "Next"}
+                }}],
+                "continuations": [{"nextContinuationData": {"continuation": "PAGE_THREE"}}]
+            }
+        }}));
+        assert_eq!(page.comments.len(), 1);
+        assert_eq!(page.next_token.as_deref(), Some("PAGE_THREE"));
+
+        let end = parse_comments_page(&json!({"onResponseReceivedCommands": [{
+            "appendContinuationItemsAction": {"continuationItems": [
+                {"commentRenderer": {"commentId": "last", "contentText": {"simpleText": "End"}}},
+                {"continuationItemRenderer": {"continuationEndpoint": {
+                    "continuationCommand": {"token": ""}
+                }}}
+            ]}
+        }]}));
+        assert_eq!(end.comments.len(), 1);
+        assert_eq!(end.next_token, None);
+    }
