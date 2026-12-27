@@ -49,6 +49,46 @@ pub(super) fn find_nested_str<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
     }
 }
 
+// Only mark a leading handle when YouTube attached a channel link to it.
+fn linked_reply(content: &Value, body: &str) -> bool {
+    let clean = body.trim_start_matches([' ', '\u{200b}', '\u{feff}']);
+    if !clean.starts_with('@') || clean.starts_with("@@") {
+        return false;
+    }
+    let offset = body[..body.len() - clean.len()].encode_utf16().count() as u64;
+    if let Some(runs) = content["commandRuns"].as_array() {
+        return runs.iter().any(|run| {
+            run["startIndex"].as_u64().unwrap_or(0) <= offset
+                && find_first_uc_browse_id(run).is_some()
+        });
+    }
+    content["runs"].as_array()
+        .and_then(|runs| runs.iter().find(|r| r["text"].as_str()
+            .is_some_and(|t| !t.trim_matches([' ', '\u{200b}', '\u{feff}']).is_empty())))
+        .is_some_and(|r| find_first_uc_browse_id(&r["navigationEndpoint"]).is_some())
+}
+
+fn comment_handle(endpoint: &Value, display: &str) -> Option<String> {
+    let path = |key| find_nested_str(endpoint, key)
+        .and_then(|url| url.strip_prefix('/').or_else(|| url.strip_prefix("https://www.youtube.com/")))
+        .and_then(|path| path.split(['/', '?', '#']).next());
+    [
+        endpoint["handle"].as_str(),
+        endpoint["channelHandle"].as_str(),
+        path("canonicalBaseUrl"),
+        path("url"),
+        Some(display),
+    ]
+    .into_iter()
+    .flatten()
+    .find_map(|value| {
+        let decoded = percent_encoding::percent_decode_str(value).decode_utf8().ok()?;
+        let name = decoded.strip_prefix('@')?;
+        (!name.is_empty() && !name.contains(['@', '/', '?', '#', '%']) && !name.contains(char::is_whitespace))
+            .then(|| decoded.into_owned())
+    })
+}
+
 pub(super) fn parse_comment_entry(
     entry: &Value,
     entity_map: &std::collections::HashMap<String, Value>,
@@ -119,6 +159,9 @@ pub(super) fn parse_comment_entry(
             .unwrap_or(false);
         return Some(CommentItem {
             id,
+            has_reply_mention: linked_reply(&cr["contentText"], &body_txt),
+            author_channel_id: find_first_uc_browse_id(&cr["authorEndpoint"]),
+            author_handle: comment_handle(&cr["authorEndpoint"], &author),
             author,
             avatar_url,
             published,
@@ -214,6 +257,13 @@ pub(super) fn parse_comment_entry(
             .as_str()
             .unwrap_or(key)
             .to_owned(),
+        has_reply_mention: linked_reply(&payload["properties"]["content"], &body_txt),
+        author_channel_id: payload["author"]["channelId"]
+            .as_str()
+            .filter(|id| id.starts_with("UC"))
+            .map(str::to_owned)
+            .or_else(|| find_first_uc_browse_id(&payload["author"])),
+        author_handle: comment_handle(&payload["author"], &author),
         author,
         avatar_url,
         published,
@@ -636,4 +686,55 @@ pub async fn set_subscribe(
     };
     post_web(http, endpoint, body, cfg, Some(session)).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod reply_tests {
+    use super::*;
+
+    #[test]
+    fn only_linked_leading_handles_are_highlighted() {
+        let link = json!({"browseEndpoint": {"browseId": "UCexample"}});
+        let content = json!({"commandRuns": [{"startIndex": 0, "onTap": {"innertubeCommand": link}}]});
+        assert!(linked_reply(&content, "@migi.gustian noway"));
+        assert!(!linked_reply(&content, "@@migi.gustian noway"));
+        assert!(!linked_reply(&json!({}), "@migi.gustian noway"));
+        assert!(linked_reply(&json!({"runs": [{"text": "@abc", "navigationEndpoint": link}]}), "@abc hi"));
+    }
+
+    #[test]
+    fn nested_reply_uses_author_endpoint_without_changing_display_name() {
+        let entry = json!({"commentRenderer": {
+            "authorText": {"simpleText": "Yan Gustian"},
+            "authorEndpoint": {"browseEndpoint": {"canonicalBaseUrl": "/@iyanwo7579", "browseId": "UC01234567890123456789ab"}},
+            "contentText": {"simpleText": "Hello"}
+        }});
+        let comment = parse_comment_entry(&entry, &HashMap::new(), &HashMap::new()).unwrap();
+        assert_eq!(comment.author, "Yan Gustian");
+        assert_eq!(
+            comment.encode_reply_mention("@iyanwo7579 hai\nbang").as_deref(),
+            Some("@UC01234567890123456789ab hai\nbang")
+        );
+        assert_eq!(comment.encode_reply_mention("@iyanwo75790 hi"), None);
+        assert_eq!(comment.encode_reply_mention("hi @iyanwo7579"), None);
+        assert_eq!(comment.encode_reply_mention("hi"), None);
+        assert_eq!(comment.author_handle.as_deref(), Some("@iyanwo7579"));
+    }
+
+    #[test]
+    fn entity_reply_decodes_handle_and_ignores_display_names() {
+        let entry = json!({"commentViewModel": {"commentKey": "k"}});
+        let entity = json!({
+            "author": {"displayName": "User", "channelId": "UC01234567890123456789ab", "channelCommand": {
+                "innertubeCommand": {"browseEndpoint": {"canonicalBaseUrl": "/@caf%C3%A9/videos"}}
+            }},
+            "properties": {"content": {"content": "Hello"}}
+        });
+        let entities = HashMap::from([("k".to_owned(), entity)]);
+        let comment = parse_comment_entry(&entry, &entities, &HashMap::new()).unwrap();
+        assert_eq!(comment.author_handle.as_deref(), Some("@café"));
+        assert_eq!(comment.encode_reply_mention("@café 👋").as_deref(), Some("@UC01234567890123456789ab 👋"));
+        assert_eq!(comment_handle(&Value::Null, "Yan Gustian"), None);
+        assert_eq!(comment_handle(&Value::Null, "@abc").as_deref(), Some("@abc"));
+    }
 }

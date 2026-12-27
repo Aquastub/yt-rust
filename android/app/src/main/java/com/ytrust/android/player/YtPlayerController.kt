@@ -50,6 +50,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import uniffi.yt_core_ffi.AndroidAiCutPreset
+import com.ytrust.android.data.encodeMention
 import uniffi.yt_core_ffi.AndroidCommentItem
 import uniffi.yt_core_ffi.AndroidCommentSortOption
 import uniffi.yt_core_ffi.AndroidCutSegment
@@ -3137,8 +3138,12 @@ class YtPlayerController(
                 if (replyTarget != null) {
                     val rp = replyTarget.replyParams
                         ?: throw IllegalStateException("Reply unavailable")
-                    repository.createCommentReply(trimmed, rp)
+                    val encoded = replyTarget.encodeMention(trimmed)
+                    repository.createCommentReply(encoded, rp)
                     val newReply = AndroidCommentItem(
+                        hasReplyMention = encoded != trimmed,
+                        authorHandle = null,
+                        replyMention = null,
                         id = "local_${System.currentTimeMillis()}",
                         author = "You",
                         avatarUrl = null,
@@ -3163,6 +3168,9 @@ class YtPlayerController(
                         ?: throw IllegalStateException("Sign in required to comment")
                     repository.createComment(trimmed, cp)
                     val newComment = AndroidCommentItem(
+                        hasReplyMention = false,
+                        authorHandle = null,
+                        replyMention = null,
                         id = "local_${System.currentTimeMillis()}",
                         author = "You",
                         avatarUrl = null,

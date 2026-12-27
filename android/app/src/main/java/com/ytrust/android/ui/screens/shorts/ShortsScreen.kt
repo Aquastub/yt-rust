@@ -154,6 +154,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import com.ytrust.android.data.encodeMention
+import com.ytrust.android.data.nestedTarget
 import uniffi.yt_core_ffi.AndroidCommentItem
 import uniffi.yt_core_ffi.AndroidLiveChatEmote
 import uniffi.yt_core_ffi.AndroidShortsFeedMode
@@ -771,8 +773,12 @@ class ShortsViewModel(
         viewModelScope.launch {
             try {
                 if (replyTo != null && replyParams != null) {
-                    repository.createCommentReply(trimmed, replyParams)
+                    val encoded = replyTo.encodeMention(trimmed)
+                    repository.createCommentReply(encoded, replyParams)
                     val newReply = AndroidCommentItem(
+                        hasReplyMention = encoded != trimmed,
+                        authorHandle = null,
+                        replyMention = null,
                         id = "local_${System.currentTimeMillis()}",
                         author = "You",
                         avatarUrl = null,
@@ -795,6 +801,9 @@ class ShortsViewModel(
                 } else if (createParams != null) {
                     repository.createComment(trimmed, createParams)
                     val newComment = AndroidCommentItem(
+                        hasReplyMention = false,
+                        authorHandle = null,
+                        replyMention = null,
                         id = "local_${System.currentTimeMillis()}",
                         author = "You",
                         avatarUrl = null,
@@ -2339,6 +2348,7 @@ private fun ShortsCommentsPanel(
                                         Spacer(modifier = Modifier.height(3.dp))
                                         CommentRichText(
                                             text = c.text,
+                                            hasReplyMention = c.hasReplyMention,
                                             emotes = state.commentEmotes,
                                             color = colors.textPrimary,
                                             fontSize = 14.sp,
@@ -2379,7 +2389,7 @@ private fun ShortsCommentsPanel(
                                                     fontWeight = FontWeight.Medium,
                                                     modifier = Modifier
                                                         .clip(CircleShape)
-                                                        .clickable { replyTarget = c }
+                                                        .clickable { replyTarget = c.copy(replyMention = null) }
                                                         .padding(horizontal = 6.dp, vertical = 2.dp),
                                                 )
                                             }
@@ -2403,11 +2413,20 @@ private fun ShortsCommentsPanel(
                                                             )
                                                             CommentRichText(
                                                                 text = r.text,
+                                                                hasReplyMention = r.hasReplyMention,
                                                                 emotes = state.commentEmotes,
                                                                 color = colors.textPrimary,
                                                                 fontSize = 13.sp,
                                                                 lineHeight = 18.sp,
                                                             )
+                                                            if (c.replyParams != null || r.replyParams != null) {
+                                                                Text("Reply", color = colors.linkBlue, fontSize = 12.sp,
+                                                                    modifier = Modifier.clickable {
+                                                                        replyTarget = c.nestedTarget(r)
+                                                                        composerText = r.authorHandle?.let { "$it " }.orEmpty() + composerText
+                                                                    }.padding(vertical = 6.dp),
+                                                                )
+                                                            }
                                                         }
                                                     }
                                                 }

@@ -915,6 +915,9 @@ impl From<AndroidWatchtimeHandle> for WatchtimeHandle {
 
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct AndroidCommentItem {
+    pub has_reply_mention: bool,
+    pub author_handle: Option<String>,
+    pub reply_mention: Option<String>,
     pub id: String,
     pub author: String,
     pub avatar_url: Option<String>,
@@ -934,6 +937,9 @@ pub struct AndroidCommentItem {
 impl From<CommentItem> for AndroidCommentItem {
     fn from(c: CommentItem) -> Self {
         Self {
+            has_reply_mention: c.has_reply_mention,
+            reply_mention: c.author_handle.as_deref().and_then(|h| c.encode_reply_mention(h)),
+            author_handle: c.author_handle,
             id: c.id,
             author: c.author,
             avatar_url: c.avatar_url,

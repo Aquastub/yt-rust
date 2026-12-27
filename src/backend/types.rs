@@ -159,6 +159,7 @@ pub enum Request {
         reload_continuation: Option<String>,
     },
     PostCommentReply {
+        mention_text: Option<String>,
         video_id: String,
         comment_id: String,
         text: String,
@@ -580,6 +581,7 @@ pub enum Response {
         video_id: String,
     },
     CommentReplyPosted {
+        has_reply_mention: bool,
         video_id: String,
         comment_id: String,
         text: String,
