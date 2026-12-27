@@ -299,6 +299,15 @@ impl TextureLoader for Textures {
             Ok(ImagePoll::Pending { size }) => Ok(TexturePoll::Pending { size }),
             Ok(ImagePoll::Ready { image }) => {
                 let image = downscale_if_oversized(image);
+                // Inspect decoded pixels once, without reading the texture back from the GPU.
+                if uri.contains("ytimg.com/vi") {
+                    let key = egui::Id::new(("blank_thumbnail", uri));
+                    if blank_thumbnail(&image) {
+                        ctx.data_mut(|data| data.insert_temp(key, true));
+                    } else {
+                        ctx.data_mut(|data| data.remove::<bool>(key));
+                    }
+                }
                 let size = image.source_size;
                 let handle = ctx.load_texture(uri, image, options);
                 let texture = SizedTexture::new(handle.id(), size);
@@ -460,4 +469,31 @@ fn downscale_if_oversized(image: Arc<egui::ColorImage>) -> Arc<egui::ColorImage>
         source_size: image.source_size,
         pixels: dst,
     })
+}
+
+fn blank_thumbnail(image: &egui::ColorImage) -> bool {
+    let Some(first) = image.pixels.first() else { return false };
+    // Flat grey placeholders and black frames, allowing a little JPEG noise.
+    // Stop on the first contrasting pixel so detailed dark shots survive.
+    let level = first.g();
+    level <= 220 && image.pixels.iter().all(|p| {
+        [p.r(), p.g(), p.b()].iter().all(|v| v.abs_diff(level) <= 4)
+    })
+}
+
+pub fn thumbnail_is_blank(ctx: &egui::Context, uri: &str) -> bool {
+    let key = egui::Id::new(("blank_thumbnail", uri));
+    ctx.data(|data| data.get_temp::<bool>(key).unwrap_or(false))
+}
+
+#[test]
+fn black_thumbnail_detection_preserves_dark_images_with_detail() {
+    let mut image = egui::ColorImage::filled([64, 64], egui::Color32::BLACK);
+    assert!(blank_thumbnail(&image));
+    let grey = egui::ColorImage::filled([64, 64], egui::Color32::from_gray(120));
+    assert!(blank_thumbnail(&grey));
+    let color = egui::ColorImage::filled([64, 64], egui::Color32::RED);
+    assert!(!blank_thumbnail(&color));
+    image.pixels[1024] = egui::Color32::from_gray(15);
+    assert!(!blank_thumbnail(&image));
 }
