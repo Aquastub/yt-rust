@@ -593,6 +593,7 @@ impl YtApp {
             None
         };
         let mut switch_to_tab: Option<usize> = None;
+        let mut toggle_bg = None;
         let mut add_new_tab = false;
         let mut close_idx: Option<usize> = None;
 
@@ -864,9 +865,7 @@ impl YtApp {
                                                                     if p_resp.clicked()
                                                                         && !drag_blocked_click
                                                                     {
-                                                                        if let Some(m) = &bg.mpv {
-                                                                            m.toggle_pause();
-                                                                        }
+                                                                        toggle_bg = Some(bi);
                                                                     }
                                                                     let m_ico = if bg.muted {
                                                                         icon::VOLUME_X
@@ -1326,6 +1325,14 @@ impl YtApp {
 
         if let Some(ci) = close_idx {
             self.close_player_tab_at(ci);
+        } else if let Some(idx) = toggle_bg {
+            self.with_background_slot(idx, |app| {
+                if !app.advance_background_queue() {
+                    if let Some(m) = &app.mpv {
+                        m.toggle_pause();
+                    }
+                }
+            });
         } else if let Some(target) = switch_to_tab {
             self.switch_player_tab_to(target);
         } else if add_new_tab && self.add_new_player_tab() {

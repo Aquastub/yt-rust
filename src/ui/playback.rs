@@ -1585,7 +1585,46 @@ impl YtApp {
         }
     }
 
+    // Called while the queue's own slot is swapped in, before restoring the foreground.
+    pub(super) fn advance_background_queue(&mut self) -> bool {
+        if !self.queue_at_end() {
+            return false;
+        }
+        // The on-disk queue and hover preview belong to the foreground tab.
+        let current = self.current_watch_as_queue_item();
+        if let Some(next) = advance_queue_in_place(&mut self.queue_history, &mut self.queue, current, 0) {
+            self.update_active_playlist_last_video(&next);
+            self.record_history(next.clone());
+            self.pending_resume = None;
+            self.force_start_from_zero = true;
+            self.load_watch_in_slot(&next.id);
+            return true;
+        }
+        false
+    }
+
+    fn queue_at_end(&self) -> bool {
+        queue_eof_ready(
+            &self.playback,
+            self.watch.as_ref().is_none_or(|w| w.is_live),
+            self.watch_loading || self.stream_recovering.is_some(),
+            !self.queue.is_empty(),
+        )
+    }
+
+    pub(super) fn play_queued_at_eof(&mut self) -> bool {
+        if !self.queue_at_end() {
+            return false;
+        }
+        self.force_start_from_zero = true;
+        self.play_next_video();
+        true
+    }
+
     pub(super) fn toggle_play_pause(&mut self) {
+        if self.play_queued_at_eof() {
+            return;
+        }
         if self.mpv.is_none() && self.hibernated_pos.is_some() {
             if self.wake_hibernated_active_tab() {
                 self.trigger_hud(HudIcon::Play, i18n::t("playback.playing"));
@@ -2506,6 +2545,15 @@ impl YtApp {
                     if sync_resume_due {
                         self.update_resume_from_active();
                     }
+                    if background_autoplay_due(
+                        bg_was_eof,
+                        self.playback.eof,
+                        self.autoplay_next,
+                        self.sleep_timer == SleepTimer::EndOfVideo,
+                        self.watch_started_at.map(|t| t.elapsed()),
+                    ) {
+                        self.advance_background_queue();
+                    }
                     self.swap_active_with(&mut bg);
                 }
                 self.bg_player_tabs.insert(idx, bg);
@@ -3113,6 +3161,21 @@ pub(super) fn sleep_fade_gain(rem_secs: f64, window_secs: f64) -> f64 {
 /// Advances the Desktop queue to `queue[idx]` without moving the chosen item upward:
 /// `current` and any skipped items (`queue[0..idx]`) are appended to `history` in order,
 /// while items after `idx` stay at the front of `queue` so playback continues downward.
+fn background_autoplay_due(
+    was_eof: bool,
+    eof: bool,
+    autoplay: bool,
+    sleep_at_end: bool,
+    elapsed: Option<Duration>,
+) -> bool {
+    eof && !was_eof && autoplay && !sleep_at_end
+        && elapsed.is_some_and(|t| t >= Duration::from_secs(2))
+}
+
+fn queue_eof_ready(state: &PlaybackState, live: bool, busy: bool, queued: bool) -> bool {
+    queued && !live && !busy && state.eof && state.duration > 1.0
+}
+
 fn advance_queue_in_place(
     history: &mut Vec<VideoItem>,
     queue: &mut Vec<VideoItem>,
@@ -3142,8 +3205,32 @@ fn advance_queue_in_place(
 
 #[cfg(test)]
 mod queue_tests {
-    use super::advance_queue_in_place;
+    use super::{advance_queue_in_place, background_autoplay_due, queue_eof_ready};
+    use std::time::Duration;
     use crate::model::VideoItem;
+    use crate::mpv::PlaybackState;
+
+    #[test]
+    fn paused_end_can_continue_but_an_ordinary_pause_cannot() {
+        let mut state = PlaybackState { paused: true, duration: 120.0, ..Default::default() };
+        assert!(!queue_eof_ready(&state, false, false, true));
+        state.eof = true;
+        assert!(queue_eof_ready(&state, false, false, true));
+        assert!(!queue_eof_ready(&state, false, false, false));
+        assert!(!queue_eof_ready(&state, false, true, true));
+        assert!(!queue_eof_ready(&state, true, false, true));
+    }
+
+    #[test]
+    fn background_queue_advances_once_and_respects_playback_settings() {
+        let elapsed = Some(Duration::from_secs(60));
+        assert!(background_autoplay_due(false, true, true, false, elapsed));
+        assert!(!background_autoplay_due(true, true, true, false, elapsed));
+        assert!(!background_autoplay_due(false, false, true, false, elapsed));
+        assert!(!background_autoplay_due(false, true, false, false, elapsed));
+        assert!(!background_autoplay_due(false, true, true, true, elapsed));
+        assert!(!background_autoplay_due(false, true, true, false, None));
+    }
 
     fn vid(id: &str) -> VideoItem {
         VideoItem {

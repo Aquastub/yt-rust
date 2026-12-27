@@ -347,9 +347,7 @@ impl YtApp {
                                 .clicked()
                             {
                                 overlay_clicked = true;
-                                if let Some(m) = &self.mpv {
-                                    m.toggle_pause();
-                                }
+                                self.toggle_play_pause();
                             }
 
                             if has_queue && hover_alpha > 0.02 {

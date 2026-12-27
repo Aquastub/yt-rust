@@ -781,8 +781,8 @@ impl YtApp {
                     let vid = data.id.clone();
                     let cfg = self.autocut_config;
                     let ai_cfg = self.ai_cut_config.clone();
-                    let in_queue = !self.queue.is_empty() || !self.queue_history.is_empty();
-                    self.with_matching_slot(&vid, |app, is_shorts| {
+                    self.with_watch_target(&vid, |app, is_shorts| {
+                        let in_queue = !app.queue.is_empty() || !app.queue_history.is_empty();
                         app.apply_watch_ready(
                             data,
                             selected_video_url,
