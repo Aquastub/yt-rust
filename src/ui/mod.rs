@@ -4612,14 +4612,14 @@ impl eframe::App for YtApp {
             Margin {
                 left: 6,
                 right: 16,
-                top: 10,
+                top: if self.tab_glow.enabled { watch::JOINED_TAB_GAP } else { 10 },
                 bottom: 10,
             }
         } else {
             Margin {
                 left: 12,
                 right: 6,
-                top: if self.join_home_tab() { 3 } else { 12 },
+                top: if self.join_home_tab() { watch::JOINED_TAB_GAP } else { 12 },
                 bottom: 14,
             }
         };
@@ -4836,7 +4836,17 @@ impl eframe::App for YtApp {
                     && !matches!(self.page, Page::Watch | Page::Shorts)
                     && (self.watch.is_some() || !self.bg_player_tabs.is_empty())
                 {
-                    self.draw_player_tab_bar(ui, false);
+                    if self.join_home_tab() {
+                        // Match Watch's 6/16 insets without moving the feed below the tabs.
+                        let mut strip = ui.available_rect_before_wrap();
+                        strip.min.x -= 6.0;
+                        strip.max.x -= 10.0;
+                        let mut tabs = ui.new_child(egui::UiBuilder::new().max_rect(strip));
+                        self.draw_player_tab_bar(&mut tabs, false);
+                        ui.add_space(tabs.cursor().top() - ui.cursor().top());
+                    } else {
+                        self.draw_player_tab_bar(ui, false);
+                    }
                 }
 
                 self.begin_dearrow_card_frame(&ctx);

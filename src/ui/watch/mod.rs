@@ -50,7 +50,8 @@ struct DraggedTabGhost {
     rect: Rect,
 }
 
-const TAB_BAR_ROW_H: f32 = 32.0;
+pub(super) const JOINED_TAB_GAP: i8 = 2;
+const JOINED_ROW_H: f32 = 36.0;
 const TAB_BAR_BTN_SIZE: f32 = 28.0;
 
 // Size against the full strip so overflow arrows cannot change the tab widths.
@@ -541,6 +542,17 @@ impl YtApp {
         // A notice may be laid out between the header and tabs. Never cover it.
         let join_header = !connected && self.join_home_tab()
             && (ui.cursor().top() - outer_clip.top()).abs() <= 6.0;
+        let aligned = self.tab_glow.enabled && (connected || join_header);
+        let row_h = if aligned { JOINED_ROW_H } else { 32.0 };
+        let row_top = ui.cursor().top();
+        // Share the transition across both pages. Only the backdrop fades, never
+        // the text, hit targets or the player itself.
+        let home_alpha = if aligned {
+            let t = ui.ctx().animate_bool_with_time(
+                egui::Id::unique("joined_home_backdrop"), !connected, 0.16,
+            );
+            t * t * (3.0 - 2.0 * t)
+        } else if connected { 0.0 } else { 1.0 };
         let player_left = ui.cursor().left();
         let tab_effect = self.tab_effect;
         let tab_video = if connected && tab_effect != crate::mpv::TabEffect::Off && !self.audio_only_mode
@@ -624,7 +636,7 @@ impl YtApp {
         let mut flush_reorder_save = false;
 
         let row = ui.allocate_ui_with_layout(
-            Vec2::new(total_avail_w, TAB_BAR_ROW_H),
+            Vec2::new(total_avail_w, row_h),
             Layout::left_to_right(Align::Center),
             |ui| {
                 ui.spacing_mut().item_spacing.x = spacing;
@@ -655,7 +667,7 @@ impl YtApp {
                         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                         .show(ui, |ui| {
                             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                                ui.set_min_height(TAB_BAR_ROW_H);
+                                ui.set_min_height(row_h);
                                 ui.spacing_mut().item_spacing.x = spacing;
                                     let row_origin_x = ui.cursor().left();
                                     let strip_clip = ui.clip_rect();
@@ -720,9 +732,9 @@ impl YtApp {
                                         let mut action_btn_rects: [Option<Rect>; 3] = [None; 3];
                                         let mut ghost_bg_icons: Option<(char, char, bool)> = None;
                                         let ghost_label = label_text.clone();
-                                        let ambient = (!connected && !is_dragged && tab_ambient::enabled(self.tab_glow, is_active))
+                                        let backdrop = (is_active && !is_dragged && (connected || home_alpha < 1.0))
                                             .then(|| ui.painter().add(egui::Shape::Noop));
-                                        let backdrop = (is_active && connected && !is_dragged)
+                                        let ambient = (home_alpha > 0.0 && !is_dragged && tab_ambient::enabled(self.tab_glow, is_active))
                                             .then(|| ui.painter().add(egui::Shape::Noop));
                                         let pill = ui.scope(|ui| {
                                             if is_dragged {
@@ -749,7 +761,7 @@ impl YtApp {
                                                 }
                                             }
                                             Frame::new()
-                                                .fill(if is_active && !connected && ambient.is_none() { theme::chip_hover() } else { Color32::TRANSPARENT })
+                                                .fill(if is_active && !connected && ambient.is_none() && backdrop.is_none() { theme::chip_hover() } else { Color32::TRANSPARENT })
                                                 .corner_radius(radius)
                                                 .inner_margin(Margin::symmetric(10, 4))
                                                 .show(ui, |ui| {
@@ -904,15 +916,15 @@ impl YtApp {
                                                 })
                                         });
                                         let mut p_rect = pill.response.rect;
-                                        if join_header && !is_dragged {
-                                            p_rect.max.y = p_rect.center().y + 18.0;
-                                            if is_active {
-                                                p_rect.min.y = outer_clip.top();
-                                            }
+                                        if aligned && !is_dragged {
+                                            p_rect.min.y = row_top;
+                                            p_rect.max.y = row_top + row_h;
                                         }
                                         if let Some(idx) = backdrop {
                                             let mut bounds = p_rect;
-                                            bounds.max.y = p_rect.center().y + TAB_BAR_ROW_H * 0.5;
+                                            if !aligned {
+                                                bounds.max.y = p_rect.center().y + row_h * 0.5;
+                                            }
                                             let base = egui::Shape::rect_filled(bounds, radius, theme::chip_hover());
                                             let shape = if let Some(handle) = &tab_video {
                                                 let image = handle.tab_background(
@@ -922,7 +934,11 @@ impl YtApp {
                                             } else {
                                                 base
                                             };
-                                            ui.painter().set(idx, shape);
+                                            let mut painter = ui.painter().clone();
+                                            if !connected {
+                                                painter.multiply_opacity(1.0 - home_alpha);
+                                            }
+                                            painter.set(idx, shape);
                                         } else if !is_active && tab_idx > 0 && tab_idx - 1 != self.active_player_tab {
                                             let x = p_rect.left() - spacing / 2.0;
                                             ui.painter().vline(x, p_rect.center().y - 8.0..=p_rect.center().y + 8.0,
@@ -944,12 +960,17 @@ impl YtApp {
                                                     clip.max.x = strip_clip.max.x;
                                                 }
                                                 painter.set_clip_rect(clip);
+                                                painter.multiply_opacity(home_alpha);
+                                                let mut p_rect = p_rect;
+                                                if aligned && is_active {
+                                                    p_rect.min.y = if join_header { outer_clip.top() } else { row_top };
+                                                }
                                                 let shape = match media {
                                                     Some((id, player, playing)) => tab_ambient::paint(
-                                                        ui.ctx(), p_rect, tab_idx, id, player, playing, is_active, self.tab_glow, join_header,
+                                                        ui.ctx(), p_rect, tab_idx, id, player, playing, is_active, self.tab_glow, aligned,
                                                     ),
                                                     None => tab_ambient::surface(
-                                                        p_rect, is_active, 0.0, [Color32::TRANSPARENT; 2], self.tab_glow, join_header,
+                                                        p_rect, is_active, 0.0, [Color32::TRANSPARENT; 2], self.tab_glow, aligned,
                                                     ),
                                                 };
                                                 painter.set(idx, shape);
@@ -1019,7 +1040,7 @@ impl YtApp {
 
                 let bar_out = if show_arrows {
                     ui.allocate_ui_with_layout(
-                        Vec2::new(scroll_max_w, TAB_BAR_ROW_H),
+                        Vec2::new(scroll_max_w, row_h),
                         Layout::left_to_right(Align::Center),
                         |ui| {
                             let bar_clip = ui.clip_rect().intersect(ui.max_rect());
@@ -1038,7 +1059,7 @@ impl YtApp {
                 } else {
                     ui.scope(|ui| {
                         ui.set_max_width(scroll_max_w);
-                        ui.set_min_height(TAB_BAR_ROW_H);
+                        ui.set_min_height(row_h);
                         render_scroll_strip(
                             ui,
                             &mut pill_rects,

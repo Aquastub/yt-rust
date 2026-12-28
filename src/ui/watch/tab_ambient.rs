@@ -138,37 +138,44 @@ fn joined_body(rect: Rect, fill: impl Fn(f32, f32) -> Color32) -> Mesh {
 }
 
 fn underglow(rect: Rect, pair: Pair, intensity: f32) -> Mesh {
-    let mut mesh = Mesh::default();
-    // A narrow highlight at the lower edge, with a diffuse falloff beneath it.
-    for (dy, alpha) in [
+    // A sparse mesh interpolates color and opacity diagonally across wide
+    // triangles. Sample the full falloff at short intervals so the highlight
+    // stays continuous at fractional display scales and with two-tone video.
+    const PROFILE: [(f32, f32); 11] = [
         (-5.0, 0.0),
-        (-1.0, 0.13),
-        (-0.5, 0.86),
-        (0.65, 0.86),
-        (1.5, 0.27),
-        (4.0, 0.13),
+        (-3.0, 0.06),
+        (-1.8, 0.16),
+        (-1.0, 0.40),
+        (-0.4, 0.82),
+        (0.4, 0.82),
+        (1.0, 0.46),
+        (2.0, 0.26),
+        (3.5, 0.15),
+        (6.0, 0.05),
         (9.0, 0.0),
-    ] {
-        let n = mesh.vertices.len() as u32;
-        for (t, gain) in [
-            (0.035, 0.0),
-            (0.16, 0.60),
-            (0.30, 1.0),
-            (0.70, 1.0),
-            (0.84, 0.60),
-            (0.965, 0.0),
-        ] {
-            let color =
-                theme::lerp_color(pair[0], pair[1], ((t - 0.30) / 0.40_f32).clamp(0.0, 1.0));
+    ];
+    let segments = (rect.width() / 10.0).ceil().clamp(8.0, 32.0) as u32;
+    let mut mesh = Mesh::default();
+    mesh.vertices
+        .reserve((segments as usize + 1) * PROFILE.len());
+    mesh.indices
+        .reserve(segments as usize * (PROFILE.len() - 1) * 6);
+    for column in 0..=segments {
+        let u = column as f32 / segments as f32;
+        let x = rect.left() + (0.035 + 0.93 * u) * rect.width();
+        let edge = (u.min(1.0 - u) * 3.6).min(1.0);
+        let gain = edge * edge * (3.0 - 2.0 * edge) * intensity;
+        let tint = theme::lerp_color(pair[0], pair[1], (u - 0.2) / 0.6);
+        for (row, (dy, alpha)) in PROFILE.iter().enumerate() {
+            let i = mesh.vertices.len() as u32;
             mesh.colored_vertex(
-                egui::pos2(rect.left() + t * rect.width(), rect.bottom() + dy),
-                color.gamma_multiply(alpha * gain * intensity),
+                egui::pos2(x, rect.bottom() + dy),
+                tint.gamma_multiply(alpha * gain),
             );
-        }
-        if n > 0 {
-            for i in n..n + 5 {
-                mesh.add_triangle(i - 6, i - 5, i);
-                mesh.add_triangle(i, i - 5, i + 1);
+            if column > 0 && row > 0 {
+                let prev = i - PROFILE.len() as u32;
+                mesh.add_triangle(prev - 1, i - 1, prev);
+                mesh.add_triangle(prev, i - 1, i);
             }
         }
     }
@@ -255,6 +262,28 @@ mod tests {
         assert!(glow.vertices.iter().all(|v| v.pos.y >= rect.bottom() - 5.0
             && v.pos.x > rect.left()
             && v.pos.x < rect.right()));
+    }
+
+    #[test]
+    fn glow_is_symmetric_with_no_gaps_across_the_highlight() {
+        for width in [52.0, 158.0, 257.0, 264.0] {
+            let rect = Rect::from_min_size(egui::pos2(0.25, 2.5), vec2(width, 36.0));
+            let mesh = underglow(rect, [Color32::RED, Color32::BLUE], 1.0);
+            assert!(mesh.is_valid());
+            let line: Vec<_> = mesh
+                .vertices
+                .iter()
+                .filter(|v| (v.pos.y - rect.bottom() - 0.4).abs() < 0.01)
+                .collect();
+            assert!(line.len() >= 9);
+            for (i, v) in line.iter().enumerate() {
+                let opposite = line[line.len() - 1 - i];
+                assert!(v.color.a().abs_diff(opposite.color.a()) <= 1);
+                if i > 0 && i < line.len() - 1 {
+                    assert!(v.color.a() > 0);
+                }
+            }
+        }
     }
 
     #[test]
