@@ -42,6 +42,9 @@ pub(crate) enum NotifFilter {
     All,
     Live,
     Videos,
+    Mentions,
+    Replies,
+    Members,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]

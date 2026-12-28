@@ -668,6 +668,33 @@ use super::watch::*;
     }
 
     #[test]
+    fn notification_actions_ignore_quoted_titles_and_preserve_membership() {
+        use NotificationKind::*;
+        let menu = json!([
+            {"notificationRenderer":{"shortMessage":{"simpleText":"🌟 @iyanwo7579 replied: \"@migi.gustian 🔴 live now\""},"navigationEndpoint":{"watchEndpoint":{"videoId":"abcdefghijk"}}}},
+            {"notificationViewModel":{"title":{"content":"@a mentioned you in a comment: hello"}}},
+            {"notificationRenderer":{"shortMessage":{"simpleText":"A membalas komentar Anda: halo"}}},
+            {"notificationRenderer":{"shortMessage":{"simpleText":"B menyebut Anda dalam komentar"}}},
+            {"notificationRenderer":{"shortMessage":{"simpleText":"C uploaded: @a replied: members only"},"navigationEndpoint":{"watchEndpoint":{"videoId":"abcdefghijk"}}}},
+            {"notificationRenderer":{"shortMessage":{"simpleText":"New members-only video: A: Demo"}}},
+            {"notificationViewModel":{"title":{"content":"D is live: demo"},"badges":[{"style":"BADGE_STYLE_MEMBERS_ONLY"}]}},
+            {"notificationRenderer":{"shortMessage":{"simpleText":"Video khusus pelanggan baru: Demo"}}}
+        ]);
+        let (items, _, _) = parse_notifications_menu(&menu);
+        assert_eq!(items.iter().map(|n| n.kind).collect::<Vec<_>>(),
+            [Reply, Mention, Reply, Mention, Regular, Members, Members, Members]);
+        assert!(!items[0].is_live);
+        assert!(items[6].is_live);
+        let sub = NotificationMenuItem {
+            kind: Members, video_id: Some("abcdefghijk".into()), ..Default::default()
+        };
+        let merged = merge_and_sort_notifications(items, vec![sub]);
+        assert_eq!(merged.len(), 8);
+        assert!(merged.iter().any(|n| n.message.starts_with("C uploaded") && n.kind == Members));
+        assert!(merged.iter().any(|n| n.kind == Reply && n.video_id.is_some()));
+    }
+
+    #[test]
     fn parses_notifications_menu_and_channel_bell_levels() {
         let menu = json!({
             "actions": [
@@ -1471,6 +1498,7 @@ use super::watch::*;
 
         let native_membership_burst: Vec<NotificationMenuItem> = (1..=8)
             .map(|day| NotificationMenuItem {
+                kind: NotificationKind::Members,
                 message: format!("New members-only video: TnM: Episode {day}"),
                 sent_time_text: format!("{day} days ago"),
                 section: Some("Important".to_owned()),
