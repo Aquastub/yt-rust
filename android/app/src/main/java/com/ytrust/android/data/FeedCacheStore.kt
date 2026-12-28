@@ -4,6 +4,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import uniffi.yt_core_ffi.AndroidFeedChip
 import uniffi.yt_core_ffi.AndroidFeedPage
+import uniffi.yt_core_ffi.AndroidNotificationKind
 import uniffi.yt_core_ffi.AndroidNotificationItem
 import uniffi.yt_core_ffi.AndroidNotificationsPage
 import uniffi.yt_core_ffi.AndroidVideoItem
@@ -82,6 +83,8 @@ internal class FeedCacheStore(private val filesDir: File) {
             val n = itemsArr.getJSONObject(i)
             items.add(
                 AndroidNotificationItem(
+                    // Older caches lack categories. Refresh instead of showing misleading counts.
+                    kind = AndroidNotificationKind.valueOf(n.getString("kind")),
                     message = n.optString("message", ""),
                     sentTimeText = n.optString("sentTimeText", ""),
                     section = optStr(n, "section"),
@@ -110,6 +113,7 @@ internal class FeedCacheStore(private val filesDir: File) {
             for (n in page.items.take(60)) {
                 itemsArr.put(
                     JSONObject()
+                        .put("kind", n.kind.name)
                         .put("message", n.message)
                         .put("sentTimeText", n.sentTimeText)
                         .put("section", n.section)
