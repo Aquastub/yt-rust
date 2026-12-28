@@ -400,6 +400,7 @@ pub(super) async fn build_waiting_room_response(
             audio_url: None,
             audio_content_length: 0,
             audio_tracks: Vec::new(),
+            replay_archive: None,
             hls_url: None,
             captions: Vec::new(),
             translation_languages: Vec::new(),
@@ -588,6 +589,71 @@ async fn probe_hls_replay_duration(
     };
     tokio::time::timeout(std::time::Duration::from_secs(3), attempt)
         .await.ok().flatten()
+}
+
+async fn probe_direct_replay_tail(
+    http: &reqwest::Client, url: &str, length: u64, ua: &str,
+) -> bool {
+    let Some(last) = length.checked_sub(1) else {
+        return false;
+    };
+    if is_hls_replay_url(url) {
+        return false;
+    }
+    let Ok(response) = crate::proxy::client_for_url(http, url).get(url)
+        .header("User-Agent", ua)
+        .header(reqwest::header::RANGE, format!("bytes={last}-{last}"))
+        .send().await else { return false; };
+    response.status() == reqwest::StatusCode::PARTIAL_CONTENT
+        && response.headers().get(reqwest::header::CONTENT_RANGE)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| value == format!("bytes {last}-{last}/{length}"))
+}
+
+async fn resolve_direct_replay(
+    http: &reqwest::Client,
+    data: &WatchData,
+    target_h: u32,
+    proxy: Option<&StreamProxy>,
+    ua: &str,
+    label: &str,
+) -> Option<Response> {
+    let archive = data.replay_archive.as_ref()?;
+    let idx = pick_format_index_for_duration(&archive.video_formats, target_h, data.duration_secs)?;
+    let video = &archive.video_formats[idx];
+    let audio = if video.has_audio { None } else { Some(archive.audio_tracks.first()?) };
+    let probe = async {
+        let video_probe = probe_direct_replay_tail(http, &video.url, video.content_length, ua);
+        if let Some(audio) = audio {
+            let audio_probe = probe_direct_replay_tail(http, &audio.url, audio.content_length, ua);
+            let (v, a) = tokio::join!(video_probe, audio_probe);
+            v && a
+        } else {
+            video_probe.await
+        }
+    };
+    if !matches!(tokio::time::timeout(std::time::Duration::from_millis(1800), probe).await, Ok(true)) {
+        return None;
+    }
+
+    let mut data = data.clone();
+    data.video_formats = archive.video_formats.clone();
+    data.audio_tracks = archive.audio_tracks.clone();
+    data.audio_url = data.audio_tracks.first().map(|a| a.url.clone());
+    data.audio_content_length = data.audio_tracks.first().map_or(0, |a| a.content_length);
+    data.hls_url = None;
+    data.replay_archive = None;
+    let (video, audio, format, _, _) =
+        select_and_wrap_watch_height(&data, target_h, true, proxy, Some(ua), 0)?;
+    log::info!("Direct replay archive verified for {} ({:.0}s)", data.id, data.duration_secs);
+    Some(Response::WatchReady {
+        selected_video_url: video,
+        selected_audio_url: audio,
+        selected_format_idx: format,
+        data: Box::new(data),
+        used_ytdlp: false,
+        stream_source: format!("{label} (direct replay archive)"),
+    })
 }
 
 fn is_hls_replay_url(url: &str) -> bool {
@@ -2083,6 +2149,16 @@ pub(super) async fn resolve_watch_inner(
                                 None
                             };
                             if short_replay.is_some() {
+                                if let Some(archive) = resolve_direct_replay(
+                                    http, &data, target_h, proxy, innertube::VISIONOS_UA, client.label(),
+                                ).await {
+                                    return Ok(archive);
+                                }
+                                log::info!(
+                                    "Direct replay archive candidate for {video_id}: {} video, {} audio",
+                                    data.replay_archive.as_ref().map_or(0, |a| a.video_formats.len()),
+                                    data.replay_archive.as_ref().map_or(0, |a| a.audio_tracks.len()),
+                                );
                                 expected_replay_secs = Some(data.duration_secs);
                             }
                             let hint_idx = if quality != PreferredQuality::Best4K {
@@ -2247,6 +2323,14 @@ pub(super) async fn resolve_watch_inner(
         }),
     ) = (expected_replay_secs, web_res.as_ref()) {
         let ua = stream_ua_for_source(stream_source, false).unwrap_or(innertube::VISIONOS_UA);
+        if let Some(archive) = resolve_direct_replay(http, data, target_h, proxy, ua, stream_source).await {
+            return Ok(archive);
+        }
+        log::info!(
+            "Web direct replay archive candidate for {video_id}: {} video, {} audio",
+            data.replay_archive.as_ref().map_or(0, |a| a.video_formats.len()),
+            data.replay_archive.as_ref().map_or(0, |a| a.audio_tracks.len()),
+        );
         let probe_track = |url: Option<&str>| {
             let url = url.filter(|url| is_hls_replay_url(url)).map(str::to_owned);
             async move {
@@ -2409,6 +2493,7 @@ pub(super) async fn resolve_watch_inner(
         audio_url: None,
         audio_content_length: 0,
         audio_tracks: Vec::new(),
+        replay_archive: None,
         hls_url: None,
         captions: Vec::new(),
         translation_languages: Vec::new(),

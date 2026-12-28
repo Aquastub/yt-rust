@@ -968,6 +968,13 @@ impl StoryboardSpec {
     }
 }
 
+/// Direct tracks whose reported durations cover a finished livestream.
+#[derive(Clone, Debug)]
+pub struct ReplayArchive {
+    pub video_formats: Vec<VideoFormat>,
+    pub audio_tracks: Vec<AudioTrack>,
+}
+
 /// Full watch page data for a video.
 #[derive(Clone, Debug)]
 pub struct WatchData {
@@ -991,6 +998,7 @@ pub struct WatchData {
     pub audio_url: Option<String>,
     pub audio_content_length: u64,
     pub audio_tracks: Vec<AudioTrack>,
+    pub replay_archive: Option<ReplayArchive>,
     pub hls_url: Option<String>,
     pub captions: Vec<CaptionTrack>,
     pub translation_languages: Vec<(String, String)>,

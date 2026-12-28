@@ -29,6 +29,34 @@ use super::watch::*;
     use super::*;
 
     #[test]
+    fn completed_live_replay_keeps_full_direct_tracks_alongside_hls() {
+        let player = json!({
+            "videoDetails": {"isLiveContent": true, "isLive": false, "lengthSeconds": "8738"},
+            "streamingData": {
+                "hlsManifestUrl": "https://example.test/partial.m3u8",
+                "adaptiveFormats": [
+                    {"itag": 137, "mimeType": "video/mp4", "height": 1080, "url": "https://example.test/short",
+                     "contentLength": "10000", "approxDurationMs": "7200000", "bitrate": 8000},
+                    {"itag": 299, "mimeType": "video/mp4", "height": 1080, "url": "https://example.test/full",
+                     "contentLength": "10000", "approxDurationMs": "8738000", "bitrate": 4000},
+                    {"itag": 140, "mimeType": "audio/mp4", "url": "https://example.test/audio",
+                     "contentLength": "5000", "approxDurationMs": "8738000"}
+                ]
+            }
+        });
+        let data = build_watch_data("test", player.clone(), None);
+        let archive = data.replay_archive.unwrap();
+        assert_eq!(archive.video_formats.len(), 1);
+        assert_eq!(archive.video_formats[0].itag, 299);
+        assert_eq!(archive.audio_tracks.len(), 1);
+        assert!(data.hls_url.is_some());
+
+        let mut live = player;
+        live["videoDetails"]["isLive"] = json!(true);
+        assert!(build_watch_data("test", live, None).replay_archive.is_none());
+    }
+
+    #[test]
     fn extracts_video_ids_from_various_youtube_links() {
         assert_eq!(extract_video_id("dQw4w9WgXcQ").as_deref(), Some("dQw4w9WgXcQ"));
         assert_eq!(
