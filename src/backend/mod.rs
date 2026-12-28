@@ -292,6 +292,7 @@ impl Backend {
                             let http_acc = http.clone();
                             let cfg_acc = cfg.clone();
                             let mut s_acc = s.clone();
+                            let epoch = auth_epoch_bg.clone();
                             let dir_acc = dir_clone.clone();
                             let tx_acc = resp_tx.clone();
                             let wake_acc = wake.clone();
@@ -299,6 +300,12 @@ impl Backend {
                                 if let Some((name, avatar, channel_id)) =
                                     innertube::fetch_account_info(&http_acc, &cfg_acc, &s_acc).await
                                 {
+                                    if epoch.load(Ordering::SeqCst) != 0
+                                        || (s_acc.account_channel_id.is_some()
+                                            && !s_acc.verifies_identity(channel_id.as_deref(), &name))
+                                    {
+                                        return;
+                                    }
                                     let changed = s_acc.account_name.as_deref() != Some(name.as_str())
                                         || s_acc.account_avatar != avatar
                                         || (channel_id.is_some()
@@ -3848,8 +3855,9 @@ impl Backend {
                             }
                             Request::QuickSignIn { channel_id, name } => {
                                 let saved = Session::load_saved_accounts(&data_dir);
-                                let picked = saved.into_iter().find(|s| {
-                                    s.matches_account(channel_id.as_deref(), name.as_deref())
+                                let picked = saved.iter().find(|s| {
+                                    s.verifies_identity(channel_id.as_deref(), name.as_deref().unwrap_or_default())
+                                        && (channel_id.is_none() || s.account_channel_id == channel_id)
                                 });
                                 match picked {
                                     None => {
@@ -3863,21 +3871,47 @@ impl Backend {
                                             )),
                                         ));
                                     }
-                                    Some(mut s) => {
-                                        cfg = innertube::fetch_web_config(&http, Some(&s)).await;
-                                        detected_gl = cfg.gl.clone();
-                                        if let Some(ref ov) = location_override {
-                                            cfg.gl = ov.clone();
+                                    Some(target) => {
+                                        // Google can renumber authuser slots when accounts are added
+                                        // or removed. Try the snapshot first, then known browser slots.
+                                        let mut slots = vec![target.session_index, 0, 1];
+                                        slots.extend(saved.iter().map(|s| s.session_index));
+                                        let mut tried = std::collections::HashSet::new();
+                                        let mut verified = None;
+                                        for source in std::iter::once(target).chain(session.iter()) {
+                                            for &slot in &slots {
+                                                if !tried.insert((&source.cookie, slot)) {
+                                                    continue;
+                                                }
+                                                let mut candidate = Session::from_cookie_with_index(source.cookie.clone(), slot);
+                                                let config = innertube::fetch_web_config(&http, Some(&candidate)).await;
+                                                let Some((label, avatar, id)) =
+                                                    innertube::fetch_account_info(&http, &config, &candidate).await
+                                                else { break };
+                                                if target.verifies_identity(id.as_deref(), &label) {
+                                                    candidate.account_name = Some(label);
+                                                    candidate.account_avatar = avatar;
+                                                    candidate.account_channel_id = id;
+                                                    verified = Some((candidate, config));
+                                                    break;
+                                                }
+                                                if target.account_channel_id.is_none() {
+                                                    break;
+                                                }
+                                            }
+                                            if verified.is_some() || target.account_channel_id.is_none() {
+                                                break;
+                                            }
                                         }
-                                        let _ = resp_tx.send(Response::DetectedLocation(
-                                            detected_gl.clone(),
-                                        ));
-                                        if let Some((acct_name, avatar, acct_cid)) =
-                                            innertube::fetch_account_info(&http, &cfg, &s).await
-                                        {
-                                            s.account_name = Some(acct_name);
-                                            s.account_avatar = avatar;
-                                            s.account_channel_id = acct_cid;
+                                        if let Some((s, config)) = verified {
+                                            cfg = config;
+                                            detected_gl = cfg.gl.clone();
+                                            if let Some(ref ov) = location_override {
+                                                cfg.gl = ov.clone();
+                                            }
+                                            let _ = resp_tx.send(Response::DetectedLocation(detected_gl.clone()));
+                                            let saved = Session::save_account_snapshot(&s, &data_dir);
+                                            let _ = resp_tx.send(Response::SavedAccountsUpdated(saved));
                                             s.save(&data_dir);
                                             let r_name = s.account_name.clone();
                                             let r_avatar = s.account_avatar.clone();
@@ -3939,6 +3973,8 @@ impl Backend {
                                                     resp_tx.clone(),
                                                     wake.clone(),
                                                 ));
+                                                let expected = auth_epoch_bg.load(Ordering::SeqCst);
+                                                let epoch = auth_epoch_bg.clone();
                                                 let http_sub = http.clone();
                                                 let cfg_sub = cfg.clone();
                                                 let s_sub = s.clone();
@@ -3950,6 +3986,7 @@ impl Backend {
                                                     )
                                                     .await
                                                     {
+                                                        if epoch.load(Ordering::SeqCst) != expected { return; }
                                                         let _ = tx_sub.send(
                                                             Response::SubscriptionsLoaded {
                                                                 items: page.items,
@@ -3962,15 +3999,8 @@ impl Backend {
                                                 });
                                             }
                                         } else {
-                                            let rem = Session::remove_saved_account(
-                                                s.account_channel_id.as_deref(),
-                                                s.account_name.as_deref(),
-                                                &data_dir,
-                                            );
-                                            let _ = resp_tx
-                                                .send(Response::SavedAccountsUpdated(rem));
                                             let _ = resp_tx.send(Response::Error(
-                                                "Saved Google session expired — please sign in via browser".to_owned(),
+                                                "Could not verify the selected account. Retry or use Add account (Browser).".to_owned(),
                                             ));
                                         }
                                     }
