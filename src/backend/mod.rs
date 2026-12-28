@@ -247,6 +247,7 @@ impl Backend {
                     ytdlp::remove_leftover_cookies(&dir_clone);
                     let _ = std::fs::remove_file(dir_clone.join("notif_debug.json"));
                     let session = Session::load(&dir_clone);
+                    let shared_session = Arc::new(Mutex::new(session.clone()));
                     let saved = if let Some(ref s) = session {
                         let list = Session::load_saved_accounts(&dir_clone);
                         if !list.iter().any(|existing| {
@@ -293,6 +294,7 @@ impl Backend {
                             let cfg_acc = cfg.clone();
                             let mut s_acc = s.clone();
                             let epoch = auth_epoch_bg.clone();
+                            let current = shared_session.clone();
                             let dir_acc = dir_clone.clone();
                             let tx_acc = resp_tx.clone();
                             let wake_acc = wake.clone();
@@ -300,7 +302,9 @@ impl Backend {
                                 if let Some((name, avatar, channel_id)) =
                                     innertube::fetch_account_info(&http_acc, &cfg_acc, &s_acc).await
                                 {
+                                    let mut active = current.lock().unwrap();
                                     if epoch.load(Ordering::SeqCst) != 0
+                                        || active.as_ref().is_none_or(|s| s.cookie != s_acc.cookie)
                                         || (s_acc.account_channel_id.is_some()
                                             && !s_acc.verifies_identity(channel_id.as_deref(), &name))
                                     {
@@ -317,6 +321,7 @@ impl Backend {
                                     }
                                     if changed {
                                         s_acc.save(&dir_acc);
+                                        *active = Some(s_acc.clone());
                                         let _ = tx_acc.send(Response::SignedIn {
                                             name: Some(name),
                                             avatar,
@@ -345,6 +350,7 @@ impl Backend {
                         let wake_sub = wake.clone();
                         let guide_sub = latest_guide_channels.clone();
                         let home_sub = latest_home_items.clone();
+                        let epoch_sub = auth_epoch_bg.clone();
                         let tc_sub = thumb_cache.clone();
                         tokio::spawn(async move {
                             let (sub_res, unseen_res) = tokio::join!(
@@ -353,6 +359,7 @@ impl Backend {
                                     &http_sub, &cfg_sub, &s_sub
                                 ),
                             );
+                            if epoch_sub.load(Ordering::SeqCst) != 0 { return; }
                             let native_unseen = unseen_res.unwrap_or(0);
                             if native_unseen > 0 {
                                 let _ = tx_sub.send(Response::NotificationsCountLoaded(native_unseen));
@@ -388,7 +395,6 @@ impl Backend {
                         });
                     }
 
-                    let shared_session = Arc::new(Mutex::new(session));
                     let potoken = Arc::new(PoTokenClient::new(&dir_clone));
                     let po_token_mode = Arc::new(AtomicU8::new(PoTokenMode::Auto.as_u8()));
                     let short_cache: Arc<
@@ -3745,16 +3751,18 @@ impl Backend {
                                                 s.account_avatar = avatar;
                                                 s.account_channel_id = channel_id;
                                             }
-                                            s.save(&data_dir);
-                                            let saved =
-                                                Session::save_account_snapshot(&s, &data_dir);
+                                            let saved = {
+                                                let mut active = shared_session.lock().unwrap();
+                                                s.save(&data_dir);
+                                                *active = Some(s.clone());
+                                                auth_epoch_bg.fetch_add(1, Ordering::SeqCst);
+                                                Session::save_account_snapshot(&s, &data_dir)
+                                            };
                                             let _ =
                                                 resp_tx.send(Response::SavedAccountsUpdated(saved));
                                             let name = s.account_name.clone();
                                             let avatar = s.account_avatar.clone();
                                             let channel_id = s.account_channel_id.clone();
-                                            *shared_session.lock().unwrap() = Some(s.clone());
-                                            auth_epoch_bg.fetch_add(1, Ordering::SeqCst);
                                             let session_ref = Some(s);
                                             let _ = resp_tx.send(Response::SignedIn {
                                                 name,
@@ -3910,14 +3918,17 @@ impl Backend {
                                                 cfg.gl = ov.clone();
                                             }
                                             let _ = resp_tx.send(Response::DetectedLocation(detected_gl.clone()));
-                                            let saved = Session::save_account_snapshot(&s, &data_dir);
+                                            let saved = {
+                                                let mut active = shared_session.lock().unwrap();
+                                                s.save(&data_dir);
+                                                *active = Some(s.clone());
+                                                auth_epoch_bg.fetch_add(1, Ordering::SeqCst);
+                                                Session::save_account_snapshot(&s, &data_dir)
+                                            };
                                             let _ = resp_tx.send(Response::SavedAccountsUpdated(saved));
-                                            s.save(&data_dir);
                                             let r_name = s.account_name.clone();
                                             let r_avatar = s.account_avatar.clone();
                                             let r_cid = s.account_channel_id.clone();
-                                            *shared_session.lock().unwrap() = Some(s.clone());
-                                            auth_epoch_bg.fetch_add(1, Ordering::SeqCst);
                                             let session_ref = Some(s);
                                             let _ = resp_tx.send(Response::SignedIn {
                                                 name: r_name,
@@ -4017,8 +4028,11 @@ impl Backend {
                                 wake();
                             }
                             Request::SignOut { keep_browser_login } => {
-                                let prev = shared_session.lock().unwrap().take();
-                                auth_epoch_bg.fetch_add(1, Ordering::SeqCst);
+                                let prev = {
+                                    let mut active = shared_session.lock().unwrap();
+                                    auth_epoch_bg.fetch_add(1, Ordering::SeqCst);
+                                    active.take()
+                                };
                                 Session::clear(&data_dir);
                                 let saved = if keep_browser_login {
                                     if let Some(ref cur) = prev {
