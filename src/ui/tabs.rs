@@ -1762,6 +1762,7 @@ impl YtApp {
             audio_url: None,
             audio_content_length: 0,
             audio_tracks: Vec::new(),
+            replay_archive: None,
             hls_url: None,
             captions: Vec::new(),
             translation_languages: Vec::new(),
