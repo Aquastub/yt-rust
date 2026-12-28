@@ -19,6 +19,29 @@ use crate::ui::state::{
 };
 use crate::ui::{YtApp, format_duration};
 
+const WAITING_ROOM_RETRY_INTERVAL: Duration = Duration::from_secs(20);
+
+fn waiting_room_retry_in(elapsed: Option<Duration>) -> Duration {
+    elapsed.map_or(Duration::ZERO, |elapsed| {
+        WAITING_ROOM_RETRY_INTERVAL.saturating_sub(elapsed)
+    })
+}
+
+#[test]
+fn waiting_room_retry_tracks_the_remaining_delay() {
+    assert_eq!(waiting_room_retry_in(None), Duration::ZERO);
+    assert_eq!(
+        waiting_room_retry_in(Some(Duration::ZERO)),
+        WAITING_ROOM_RETRY_INTERVAL
+    );
+    assert_eq!(
+        waiting_room_retry_in(Some(Duration::from_secs(19))),
+        Duration::from_secs(1)
+    );
+    assert_eq!(waiting_room_retry_in(Some(Duration::from_secs(20))), Duration::ZERO);
+    assert_eq!(waiting_room_retry_in(Some(Duration::from_secs(60))), Duration::ZERO);
+}
+
 impl YtApp {
     pub(super) fn live_dvr_timeline(&self) -> Option<(f64, f64)> {
         let dvr = self.active_live_dvr.as_ref()?;
@@ -2372,7 +2395,51 @@ impl YtApp {
         }
     }
 
+    fn waiting_room_video_id(&self) -> Option<&str> {
+        let watch = self.watch.as_ref()?;
+        let id = watch.id.as_str();
+        (watch.upcoming_waiting_message.is_some()
+            && self.active_watch_id.as_deref() == Some(id)
+            && !id.is_empty()
+            && !id.starts_with("local:"))
+        .then_some(id)
+    }
+
+    pub(super) fn check_waiting_room(&mut self) -> bool {
+        if self.watch_loading {
+            return false;
+        }
+        let Some(video_id) = self.waiting_room_video_id().map(str::to_owned) else {
+            return false;
+        };
+        self.watch_started_at = Some(Instant::now());
+        self.backend
+            .tx
+            .send(Request::Watch {
+                video_id,
+                quality: self.preferred_quality,
+                sync_history: false,
+            })
+            .is_ok()
+    }
+
+    fn poll_waiting_room(&mut self, ctx: &egui::Context) {
+        if self.page != Page::Watch || self.watch_loading || self.waiting_room_video_id().is_none() {
+            return;
+        }
+        let elapsed = self.watch_started_at.map(|last_check| last_check.elapsed());
+        let delay = waiting_room_retry_in(elapsed);
+        if delay.is_zero() {
+            self.check_waiting_room();
+            // Keep the timer alive even if a request is coalesced or no reply wakes the UI.
+            ctx.request_repaint_after(WAITING_ROOM_RETRY_INTERVAL);
+        } else {
+            ctx.request_repaint_after(delay);
+        }
+    }
+
     pub(super) fn poll_playback_and_sponsorblock(&mut self, ctx: &egui::Context) {
+        self.poll_waiting_room(ctx);
         crate::diag::set_ui_subphase(crate::diag::UiSubPhase::PollSleepTimer);
         match self.sleep_timer {
             SleepTimer::Until(deadline) => {
