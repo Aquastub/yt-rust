@@ -118,24 +118,9 @@ impl YtApp {
                 theme::paint_image_cover_rounded(ui, &thumb_url, rect, radius.round() as u8);
             }
             let manual_check = draw_waiting_room_overlay(ui, ctx, rect, radius, &msg);
-            let auto_check = !self.watch_loading
-                && self
-                    .watch_started_at
-                    .is_some_and(|t| t.elapsed() >= Duration::from_secs(20));
-            if manual_check || auto_check {
-                self.watch_started_at = Some(Instant::now());
-                if let Some(vid) = active_vid.filter(|v| !v.is_empty() && !v.starts_with("local:")) {
-                    let _ = self.backend.tx.send(Request::Watch {
-                        video_id: vid,
-                        quality: self.preferred_quality,
-                        sync_history: false,
-                    });
-                    if manual_check {
-                        self.toast(i18n::t("watch.player.checking_stream"));
-                    }
-                }
-            } else {
-                ctx.request_repaint_after(Duration::from_secs(2));
+            if manual_check && self.check_waiting_room() {
+                self.toast(i18n::t("watch.player.checking_stream"));
+                ctx.request_repaint();
             }
             return open_channel;
         }
