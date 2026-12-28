@@ -936,10 +936,6 @@ impl YtApp {
                                                     bg.watch.as_ref().map(|w| (&w.id, bg.mpv.as_ref(), !bg.playback.paused))
                                                 })
                                             };
-                                            let mut lighting = self.tab_glow;
-                                            if !join_header && lighting.style == super::TabStyle::Joined {
-                                                lighting.style = super::TabStyle::BottomBloom;
-                                            }
                                             if ui.is_rect_visible(p_rect) {
                                                 let mut painter = ui.painter().clone();
                                                 let mut clip = outer_clip;
@@ -950,10 +946,10 @@ impl YtApp {
                                                 painter.set_clip_rect(clip);
                                                 let shape = match media {
                                                     Some((id, player, playing)) => tab_ambient::paint(
-                                                        ui.ctx(), p_rect, tab_idx, id, player, playing, is_active, lighting,
+                                                        ui.ctx(), p_rect, tab_idx, id, player, playing, is_active, self.tab_glow, join_header,
                                                     ),
                                                     None => tab_ambient::surface(
-                                                        p_rect, is_active, 0.0, [Color32::TRANSPARENT; 2], lighting,
+                                                        p_rect, is_active, 0.0, [Color32::TRANSPARENT; 2], self.tab_glow, join_header,
                                                     ),
                                                 };
                                                 painter.set(idx, shape);

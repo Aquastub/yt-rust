@@ -1646,7 +1646,7 @@ impl YtApp {
             words,
             group,
             &["settings.appearance.tab_effect", "settings.appearance.tab_effect_desc", "settings.appearance.playing_tab_glow", "settings.appearance.tab_glow_desc", "settings.appearance.tab_glow_all", "settings.appearance.tab_glow_intensity"],
-            "Player tab lighting ambient joined drop shadow glass bottom bloom aurora background mirror reflection soft blur efek tab cermin pantulan buram",
+            "Player tab lighting ambient joined classic glass bottom glow aurora accent custom color hex warna aksen background mirror reflection soft blur efek tab cermin pantulan buram",
         );
         let m_glow = settings_match(
             words,
@@ -2219,15 +2219,19 @@ impl YtApp {
                 if self.tab_glow.enabled {
                     ui.add_space(10.0);
                     tab_style_cards(ui, &mut self.tab_glow);
-                    settings_divider(ui);
-                    settings_row(ui, i18n::t("settings.appearance.tab_glow_all"),
-                        Some(i18n::t("settings.appearance.tab_glow_scope_desc")), |ui| {
-                            settings_toggle(ui, &mut self.tab_glow.all_playing, "tab_lighting_all");
+                    if self.tab_glow.style != crate::ui::TabStyle::Classic {
+                        settings_divider(ui);
+                        tab_colors(ui, &mut self.tab_glow);
+                        settings_divider(ui);
+                        settings_row(ui, i18n::t("settings.appearance.tab_glow_all"),
+                            Some(i18n::t("settings.appearance.tab_glow_scope_desc")), |ui| {
+                                settings_toggle(ui, &mut self.tab_glow.all_playing, "tab_lighting_all");
+                            });
+                        settings_divider(ui);
+                        settings_row(ui, i18n::t("settings.appearance.tab_glow_intensity"), None, |ui| {
+                            settings_slider_u32(ui, "tab_light_strength", &mut self.tab_glow.intensity, 1..=100, 132.0, "%");
                         });
-                    settings_divider(ui);
-                    settings_row(ui, i18n::t("settings.appearance.tab_glow_intensity"), None, |ui| {
-                        settings_slider_u32(ui, "tab_light_strength", &mut self.tab_glow.intensity, 1..=100, 132.0, "%");
-                    });
+                    }
                 }
             }
             if m_glow {
@@ -4215,15 +4219,68 @@ pub(super) fn settings_divider(ui: &mut egui::Ui) {
     ui.add_space(10.0);
 }
 
+fn tab_colors(ui: &mut egui::Ui, options: &mut TabGlow) {
+    use crate::model::{AccentPreset, format_hex_rgb, parse_hex_rgb};
+    use crate::ui::TabColor;
+    ui.label(RichText::new(i18n::t("settings.appearance.tab_color")).font(theme::medium(13.5)));
+    ui.horizontal_wrapped(|ui| {
+        for (source, label) in [
+            (TabColor::Video, "settings.appearance.tab_video"),
+            (TabColor::Accent, "settings.appearance.tab_accent"),
+            (TabColor::Custom, "settings.appearance.tab_custom"),
+        ] {
+            if ui.selectable_label(options.source == source, i18n::t(label)).clicked() {
+                options.source = source;
+            }
+        }
+    });
+    if options.source != TabColor::Custom {
+        return;
+    }
+    ui.add_space(6.0);
+    ui.horizontal_wrapped(|ui| {
+        let before = options.custom;
+        for preset in AccentPreset::ALL {
+            if matches!(preset, AccentPreset::Default | AccentPreset::Custom) {
+                continue;
+            }
+            let rgb = preset.swatch_rgb(theme::is_dark(), options.custom);
+            let (rect, response) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
+            if response.clicked() {
+                options.custom = rgb;
+            }
+            ui.painter().circle_filled(rect.center(), 10.0, Color32::from_rgb(rgb[0], rgb[1], rgb[2]));
+            if options.custom == rgb || response.hovered() || response.has_focus() {
+                ui.painter().circle_stroke(rect.center(), 12.0, Stroke::new(1.5, theme::text()));
+            }
+            response.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(preset.label());
+        }
+        ui.color_edit_button_srgb(&mut options.custom);
+        let id = ui.make_persistent_id("tab_color_hex");
+        let mut hex = if before == options.custom && ui.memory(|m| m.has_focus(id)) {
+            ui.data(|d| d.get_temp::<String>(id))
+        } else {
+            None
+        }.unwrap_or_else(|| format_hex_rgb(options.custom));
+        let edit = ui.add(egui::TextEdit::singleline(&mut hex).id(id).desired_width(84.0).char_limit(7));
+        if edit.changed() && let Some(rgb) = parse_hex_rgb(&hex) {
+            options.custom = rgb;
+        }
+        if edit.has_focus() {
+            ui.data_mut(|d| d.insert_temp(id, hex));
+        }
+    });
+}
+
 fn tab_style_cards(ui: &mut egui::Ui, options: &mut TabGlow) {
     use crate::ui::TabStyle;
     use crate::ui::watch::tab_ambient;
     use egui::{Align2, vec2};
     let styles = [
-        (TabStyle::Joined, "Joined"),
-        (TabStyle::DropShadow, "Drop Shadow"),
+        (TabStyle::Classic, "Classic"),
+        (TabStyle::BottomGlow, "Bottom Glow"),
         (TabStyle::Glass, "Frosted Glass"),
-        (TabStyle::BottomBloom, "Bottom Bloom"),
+        (TabStyle::Ambient, "Ambient"),
         (TabStyle::Aurora, "Aurora"),
     ];
     let width = ui.available_width();
@@ -4267,7 +4324,7 @@ fn tab_style_cards(ui: &mut egui::Ui, options: &mut TabGlow) {
                 let center = pos2(rect.center().x, rect.top() + 31.0);
                 let tab =
                     Rect::from_center_size(center, vec2((card_w - 46.0).clamp(52.0, 120.0), 26.0));
-                if style == TabStyle::Joined {
+                {
                     let bar = Rect::from_min_max(
                         pos2(rect.left() + 5.0, tab.top() - 10.0),
                         pos2(rect.right() - 5.0, tab.top()),
@@ -4284,6 +4341,7 @@ fn tab_style_cards(ui: &mut egui::Ui, options: &mut TabGlow) {
                     1.0,
                     pair,
                     TabGlow { style, ..*options },
+                    true,
                 ));
                 painter.rect_filled(
                     Rect::from_center_size(center - vec2(6.0, 0.0), vec2(tab.width() * 0.48, 3.0)),

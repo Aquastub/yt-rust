@@ -69,11 +69,21 @@ use tabs::{bg_index_for_visual_tab, plan_tab_move, plan_tab_switch, visual_tab_f
 #[serde(rename_all = "snake_case")]
 pub enum TabStyle {
     #[default]
-    Joined,
-    DropShadow,
+    #[serde(alias = "joined", alias = "bottom_bloom", alias = "drop_shadow")]
+    BottomGlow,
+    Classic,
     Glass,
-    BottomBloom,
+    Ambient,
     Aurora,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TabColor {
+    #[default]
+    Video,
+    Accent,
+    Custom,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
@@ -82,12 +92,21 @@ pub struct TabGlow {
     enabled: bool,
     all_playing: bool,
     style: TabStyle,
+    source: TabColor,
+    custom: [u8; 3],
     intensity: u32,
 }
 
 impl Default for TabGlow {
     fn default() -> Self {
-        Self { enabled: true, all_playing: false, style: TabStyle::Joined, intensity: 65 }
+        Self {
+            enabled: true,
+            all_playing: false,
+            style: TabStyle::BottomGlow,
+            source: TabColor::Video,
+            custom: [62, 166, 255],
+            intensity: 72,
+        }
     }
 }
 
@@ -99,7 +118,7 @@ impl TabGlow {
             style: if matches!(mode, Some("active" | "all")) {
                 TabStyle::Aurora
             } else {
-                TabStyle::Joined
+                TabStyle::BottomGlow
             },
             ..Self::default()
         });

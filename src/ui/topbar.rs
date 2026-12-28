@@ -20,7 +20,7 @@ use super::{NotifFilter, Page, YtApp};
 
 impl YtApp {
     pub(super) fn join_home_tab(&self) -> bool {
-        self.tab_glow.enabled && self.tab_glow.style == super::TabStyle::Joined
+        self.tab_glow.enabled
             && !self.fullscreen && !matches!(self.page, Page::Watch | Page::Shorts)
             && (self.watch.is_some() || !self.bg_player_tabs.is_empty())
     }
