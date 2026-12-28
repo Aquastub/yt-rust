@@ -556,39 +556,256 @@ fn replay_duration_is_short(duration: f64, expected_secs: f64) -> bool {
         && duration.is_finite() && duration > 0.0 && expected_secs - duration > 60.0
 }
 
+use crate::proxy::ReplaySegments;
+
+// Only extend a uniform, muxed TS sequence. Reject per-segment signatures,
+// discontinuities, maps and encryption rather than guessing missing metadata.
+fn replay_sequence(text: &str, expected: f64, ua: &str) -> Option<ReplaySegments> {
+    let mut lines = text.lines().map(str::trim);
+    let mut count = 0u64;
+    let mut first = 0;
+    let mut track = None::<ReplaySegments>;
+    while let Some(line) = lines.next() {
+        if line.is_empty()
+            || line == "#EXTM3U"
+            || line == "#EXT-X-ENDLIST"
+            || line.starts_with("#EXT-X-TARGETDURATION:")
+            || line.starts_with("#EXT-X-VERSION:")
+            || line.starts_with("#EXT-X-MEDIA-SEQUENCE:")
+            || line.starts_with("#EXT-X-PLAYLIST-TYPE:")
+            || line.starts_with("#EXT-X-PROGRAM-DATE-TIME:")
+            || line == "#EXT-X-INDEPENDENT-SEGMENTS"
+        {
+            continue;
+        }
+        let seconds = line
+            .strip_prefix("#EXTINF:")?
+            .split(',')
+            .next()?
+            .parse::<f64>()
+            .ok()?;
+        let url = lines.next()?;
+        let (base, rest) = url.split_once("/sq/")?;
+        let (number, tail) = rest.split_once('/')?;
+        let sq = number.parse::<u64>().ok()?;
+        if track.is_none() {
+            log::info!("Replay HLS sequence starts at {sq}, segment={seconds}s");
+            if !url.starts_with("https://")
+                || !tail.contains(".ts")
+                || !(0.5..=30.0).contains(&seconds)
+            {
+                return None;
+            }
+            first = sq;
+            track = Some(ReplaySegments {
+                prefix: format!("{base}/sq/"),
+                suffix: format!("/{tail}"),
+                seconds,
+                count: 0,
+                ua: ua.to_owned(),
+                mp4: false,
+            });
+        }
+        let t = track.as_ref()?;
+        if first.checked_add(count)? != sq
+            || t.url(sq) != url
+            || !seconds.is_finite()
+            || (seconds - t.seconds).abs() > 0.001
+        {
+            return None;
+        }
+        count += 1;
+    }
+    let mut t = track?;
+    t.count = first.checked_add(count)?;
+    if first == 0 || t.count > 86400 || (t.seconds * t.count as f64 - expected).abs() > t.seconds {
+        return None;
+    }
+    Some(t)
+}
+
+async fn check_replay_track(http: &reqwest::Client, track: &ReplaySegments) -> bool {
+    let probe = |sq: u64| async move {
+        let url = track.url(sq);
+        let Ok(resp) = crate::proxy::client_for_url(http, &url)
+            .get(url)
+            .header("User-Agent", &track.ua)
+            .header("Range", "bytes=0-0")
+            .send()
+            .await
+        else {
+            return false;
+        };
+        let seq = resp
+            .headers()
+            .get("x-sequence-num")
+            .and_then(|h| h.to_str().ok());
+        let valid = matches!(resp.status().as_u16(), 200 | 206)
+            && resp.content_length() != Some(0)
+            && seq.is_none_or(|v| v.parse::<u64>() == Ok(sq))
+            && resp
+                .headers()
+                .get("content-type")
+                .and_then(|h| h.to_str().ok())
+                .is_some_and(|v| {
+                    v.starts_with("video/")
+                        || v.starts_with("audio/")
+                        || v.starts_with("application/octet-stream")
+                });
+        if !valid {
+            log::warn!("Replay segment {sq} rejected, HTTP {}", resp.status());
+        }
+        valid
+    };
+    let (a, b, c) = tokio::join!(probe(0), probe(track.count / 2), probe(track.count - 1));
+    a && b && c
+}
+
+async fn resolve_segment_replay(
+    http: &reqwest::Client,
+    data: &WatchData,
+    target: u32,
+    proxy: Option<&StreamProxy>,
+    ua: &str,
+    label: &str,
+    muxed: Option<ReplaySegments>,
+) -> Option<Response> {
+    let proxy = proxy?;
+    let attempt = async {
+        if let Some(track) = muxed {
+            if check_replay_track(http, &track).await {
+                return Some((track, None));
+            }
+        }
+        let dvr = data.replay_archive.as_ref()?.segments.as_ref()?;
+        let video = dvr.pick_video_track(target)?;
+        let audio = dvr.pick_audio_track(None)?;
+        let seconds = video.target_duration_sec as f64;
+        let count = (data.duration_secs / seconds).ceil() as u64;
+        if audio.target_duration_sec != video.target_duration_sec
+            || count == 0
+            || count > 86400
+            || data.duration_secs > dvr.max_dvr_secs as f64
+        {
+            return None;
+        }
+        if [video, audio].iter().any(|f| {
+            f.max_dvr_duration_sec > 0 && (f.max_dvr_duration_sec as f64) < data.duration_secs
+        }) {
+            return None;
+        }
+        let make = |url: &str| ReplaySegments {
+            prefix: format!("{url}{}sq=", if url.contains('?') { "&" } else { "?" }),
+            suffix: String::new(),
+            seconds,
+            count,
+            ua: ua.to_owned(),
+            mp4: true,
+        };
+        let (v, a) = (make(&video.url), make(&audio.url));
+        let (v_ok, a_ok) = tokio::join!(check_replay_track(http, &v), check_replay_track(http, &a));
+        (v_ok && a_ok).then_some((v, Some(a)))
+    };
+    let (v, a) = tokio::time::timeout(std::time::Duration::from_millis(1800), attempt)
+        .await
+        .map_err(|_| log::warn!("Replay segment probe timed out for {}", data.id))
+        .ok()??;
+    log::info!(
+        "Fixed replay sequence for {}: {} segments at {}s",
+        data.id,
+        v.count,
+        v.seconds
+    );
+    let video = proxy.register_replay(v)?;
+    let audio = match a {
+        Some(track) => Some(proxy.register_replay(track)?),
+        None => None,
+    };
+    let mut data = data.clone();
+    data.hls_url = Some(video.clone());
+    data.audio_url = audio.clone();
+    data.audio_content_length = 0;
+    data.replay_archive = None;
+    Some(Response::WatchReady {
+        selected_video_url: video,
+        selected_audio_url: audio,
+        selected_format_idx: pick_format_index(&data.video_formats, target),
+        data: Box::new(data),
+        used_ytdlp: false,
+        stream_source: format!("{label} (fixed replay segments)"),
+    })
+}
+
 async fn probe_hls_replay_duration(
     http: &reqwest::Client,
     master_url: &str,
     target_height: u32,
     ua: &str,
-) -> Option<f64> {
+    expected: f64,
+) -> Option<(f64, Option<ReplaySegments>)> {
+    let inspect = |text: &str| {
+        let duration = hls_media_duration(text)?;
+        let track = if replay_duration_is_short(duration, expected) {
+            let candidate = replay_sequence(text, expected, ua);
+            let first = text
+                .lines()
+                .find(|s| !s.is_empty() && !s.starts_with('#'))
+                .unwrap_or("");
+            let seq = text.lines().find_map(|s| {
+                s.strip_prefix("#EXT-X-MEDIA-SEQUENCE:")?
+                    .parse::<u64>()
+                    .ok()
+            });
+            log::info!(
+                "Replay HLS: first={seq:?}, numbered={}, map={}, uniform tail={}",
+                first.contains("/sq/"),
+                text.contains("#EXT-X-MAP:"),
+                candidate.is_some()
+            );
+            candidate
+        } else {
+            None
+        };
+        Some((duration, track))
+    };
     let fetch = |url: String| async move {
         innertube::fetch_hls_master_text_with_ua(
-            &crate::proxy::client_for_url(http, &url), &url, ua,
-        ).await
+            &crate::proxy::client_for_url(http, &url),
+            &url,
+            ua,
+        )
+        .await
     };
     let attempt = async {
         let master = fetch(master_url.to_owned()).await?;
         if master.contains("#EXTINF:") {
-            return hls_media_duration(&master);
+            return inspect(&master);
         }
         let selected = crate::proxy::select_hls_master(&master, target_height)?;
         let base = reqwest::Url::parse(master_url).ok()?;
-        let video = selected.lines().map(str::trim)
+        let video = selected
+            .lines()
+            .map(str::trim)
             .find(|line| !line.is_empty() && !line.starts_with('#'))?;
         let video = fetch(base.join(video).ok()?.into());
-        if let Some(audio) = selected.lines()
+        if let Some(audio) = selected
+            .lines()
             .find(|line| line.starts_with("#EXT-X-MEDIA:"))
             .and_then(|line| crate::proxy::hls_attr(line, "URI"))
         {
             let (video, audio) = tokio::join!(video, fetch(base.join(&audio).ok()?.into()));
-            Some(hls_media_duration(&video?)?.min(hls_media_duration(&audio?)?))
+            Some((
+                hls_media_duration(&video?)?.min(hls_media_duration(&audio?)?),
+                None,
+            ))
         } else {
-            hls_media_duration(&video.await?)
+            inspect(&video.await?)
         }
     };
     tokio::time::timeout(std::time::Duration::from_secs(3), attempt)
-        .await.ok().flatten()
+        .await
+        .ok()
+        .flatten()
 }
 
 async fn probe_direct_replay_tail(
@@ -2142,13 +2359,19 @@ pub(super) async fn resolve_watch_inner(
                                 && data.duration_secs > 2.0 * 3600.0
                                 && client == innertube::PlayerClient::VisionOs
                             {
-                                probe_hls_replay_duration(http, &hls, target_h, innertube::VISIONOS_UA)
+                                probe_hls_replay_duration(http, &hls, target_h, innertube::VISIONOS_UA, data.duration_secs)
                                     .await
-                                    .filter(|&secs| replay_duration_is_short(secs, data.duration_secs))
+                                    .filter(|(secs, _)| replay_duration_is_short(*secs, data.duration_secs))
                             } else {
                                 None
                             };
+                            let (short_replay, muxed) = short_replay.map_or((None, None), |(secs, track)| (Some(secs), track));
                             if short_replay.is_some() {
+                                if let Some(replay) = resolve_segment_replay(
+                                    http, &data, target_h, proxy, innertube::VISIONOS_UA, client.label(), muxed,
+                                ).await {
+                                    return Ok(replay);
+                                }
                                 if let Some(archive) = resolve_direct_replay(
                                     http, &data, target_h, proxy, innertube::VISIONOS_UA, client.label(),
                                 ).await {
@@ -2323,6 +2546,9 @@ pub(super) async fn resolve_watch_inner(
         }),
     ) = (expected_replay_secs, web_res.as_ref()) {
         let ua = stream_ua_for_source(stream_source, false).unwrap_or(innertube::VISIONOS_UA);
+        if let Some(replay) = resolve_segment_replay(http, data, target_h, proxy, ua, stream_source, None).await {
+            return Ok(replay);
+        }
         if let Some(archive) = resolve_direct_replay(http, data, target_h, proxy, ua, stream_source).await {
             return Ok(archive);
         }
@@ -2335,7 +2561,7 @@ pub(super) async fn resolve_watch_inner(
             let url = url.filter(|url| is_hls_replay_url(url)).map(str::to_owned);
             async move {
                 match url {
-                    Some(url) => Some(probe_hls_replay_duration(http, &url, target_h, ua).await),
+                    Some(url) => Some(probe_hls_replay_duration(http, &url, target_h, ua, expected).await.map(|p| p.0)),
                     None => None,
                 }
             }
@@ -2578,6 +2804,24 @@ pub fn pick_format_index_for_duration(
 #[cfg(test)]
 mod tests {
     use super::is_anon_ip_bot_block;
+
+    #[test]
+    fn replay_sequence_requires_a_consistent_numbered_tail() {
+        use std::fmt::Write;
+        let mut text = String::from("#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:769\n");
+        for i in 769..4369 {
+            writeln!(text, "#EXTINF:2.0,\nhttps://example.test/sq/{i}/seg.ts").unwrap();
+        }
+        text.push_str("#EXT-X-ENDLIST\n");
+        let track = super::replay_sequence(&text, 8738.0, "ua").unwrap();
+        assert_eq!(track.count, 4369);
+        assert_eq!(track.url(0), "https://example.test/sq/0/seg.ts");
+        assert!(super::replay_sequence(&text, 9000.0, "ua").is_none());
+        for bad in [text.replace("/770/", "/772/"), text.replace("/770/", "/770/other/"),
+                    text.replace("#EXTM3U", "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128")] {
+            assert!(super::replay_sequence(&bad, 8738.0, "ua").is_none());
+        }
+    }
 
     #[test]
     fn long_replay_detects_a_two_hour_hls_window() {

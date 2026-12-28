@@ -317,7 +317,57 @@ struct PreloadedShort {
     total_bytes: usize,
 }
 
+/// A finite, uniform sequence. Never advance a completed broadcast with wall time.
+#[derive(Clone)]
+pub struct ReplaySegments {
+    pub prefix: String,
+    pub suffix: String,
+    pub count: u64,
+    pub seconds: f64,
+    pub ua: String,
+    pub mp4: bool,
+}
+
+impl ReplaySegments {
+    pub fn url(&self, index: u64) -> String {
+        format!("{}{index}{}", self.prefix, self.suffix)
+    }
+
+    fn playlist(&self) -> String {
+        use std::fmt::Write;
+        let mut out = format!(
+            "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-TARGETDURATION:{}\n",
+            self.seconds.ceil()
+        );
+        let ext = if self.mp4 { "mp4" } else { "ts" };
+        for i in 0..self.count {
+            let _ = writeln!(out, "#EXTINF:{:.6},\n{i}.{ext}", self.seconds);
+        }
+        out.push_str("#EXT-X-ENDLIST\n");
+        out
+    }
+}
+
+impl StreamProxy {
+    pub fn register_replay(&self, track: ReplaySegments) -> Option<String> {
+        if !(1..=86400).contains(&track.count) || !(0.5..=30.0).contains(&track.seconds) {
+            return None;
+        }
+        let mut st = self.state.lock().ok()?;
+        let id = st.alloc_id();
+        if st.replays.len() >= 32 {
+            st.replays.pop_front();
+        }
+        st.replays.push_back((id, Arc::new(track)));
+        Some(format!(
+            "http://127.0.0.1:{}/replay/{id}/index.m3u8",
+            self.port
+        ))
+    }
+}
+
 struct ProxyState {
+    replays: VecDeque<(u64, Arc<ReplaySegments>)>,
     next_id: u64,
     sessions: HashMap<u64, Arc<StreamSession>>,
     hls_entries: HashMap<u64, HlsEntry>,
@@ -624,6 +674,7 @@ impl StreamProxy {
             hls_blobs: HashMap::new(),
             hls_preloaded_shorts: VecDeque::new(),
             live_dvr_sessions: HashMap::new(),
+            replays: VecDeque::new(),
         }));
         let http_pool = HttpPool::new(http);
         let proxy = Self {
@@ -2131,6 +2182,83 @@ async fn handle_conn(
         }
     }
 
+    if let Some(rest) = path.strip_prefix("/replay/") {
+        let Some((id, name)) = rest.split_once('/') else {
+            return Ok(());
+        };
+        let id = id.parse::<u64>().unwrap_or_default();
+        let track = state
+            .lock()
+            .unwrap()
+            .replays
+            .iter()
+            .find(|(key, _)| *key == id)
+            .map(|(_, t)| t.clone());
+        let Some(track) = track else {
+            write_half
+                .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
+                .await?;
+            return Ok(());
+        };
+        let head = method.eq_ignore_ascii_case("HEAD");
+        if name == "index.m3u8" {
+            let body = track.playlist();
+            write_half.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/vnd.apple.mpegurl\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes()).await?;
+            if !head {
+                write_half.write_all(body.as_bytes()).await?;
+            }
+            return Ok(());
+        }
+        let Some(index) = name
+            .split('.')
+            .next()
+            .and_then(|v| v.parse::<u64>().ok())
+            .filter(|&i| i < track.count)
+        else {
+            write_half
+                .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
+                .await?;
+            return Ok(());
+        };
+        let url = track.url(index);
+        let client = http.client_for(&url);
+        let req = if head {
+            client.head(&url)
+        } else {
+            client.get(&url)
+        };
+        let mut resp = req
+            .header("User-Agent", &track.ua)
+            .timeout(Duration::from_secs(15))
+            .send()
+            .await?;
+        if !resp.status().is_success() {
+            write_half
+                .write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
+                .await?;
+            return Ok(());
+        }
+        let mime = if track.mp4 { "video/mp4" } else { "video/mp2t" };
+        let length = resp
+            .content_length()
+            .map(|n| format!("Content-Length: {n}\r\n"))
+            .unwrap_or_default();
+        write_half
+            .write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\n{length}Connection: close\r\n\r\n"
+                )
+                .as_bytes(),
+            )
+            .await?;
+        if !head {
+            while let Some(chunk) = resp.chunk().await? {
+                write_half.write_all(&chunk).await?;
+            }
+        }
+        return Ok(());
+    }
+
     if let Some(rest) = path.strip_prefix("/ld/") {
         let id_part = rest.split('?').next().unwrap_or(rest);
         let sid: u64 = id_part
@@ -2785,6 +2913,24 @@ static _UNUSED_KEEPALIVE: AtomicU64 = AtomicU64::new(0);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn fixed_replay_serves_the_entire_sequence_without_sliding() {
+        let http = reqwest::Client::new();
+        let proxy = StreamProxy::start(http.clone()).await.unwrap();
+        let track = ReplaySegments {
+            prefix: "https://example.test/sq/".into(), suffix: "/seg.ts".into(),
+            seconds: 2.0, count: 4369, ua: String::new(), mp4: false,
+        };
+        let url = proxy.register_replay(track).unwrap();
+        let text = http.get(&url).send().await.unwrap().text().await.unwrap();
+        assert_eq!(text.matches("#EXTINF:").count(), 4369);
+        assert!(text.contains("\n0.ts\n"));
+        assert!(text.contains("\n3750.ts\n"));
+        assert!(text.ends_with("4368.ts\n#EXT-X-ENDLIST\n"));
+        let outside = url.replace("index.m3u8", "4369.ts");
+        assert_eq!(http.get(outside).send().await.unwrap().status(), 404);
+    }
 
     #[test]
     fn computes_block_ranges_and_offsets() {

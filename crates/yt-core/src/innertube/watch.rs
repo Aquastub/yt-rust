@@ -743,7 +743,12 @@ pub fn build_watch_data(video_id: &str, player: Value, next: Option<Value>) -> W
                 && (f.has_audio || !audio_tracks.is_empty())
                 && full_video_urls.contains(f.url.as_str()))
             .cloned().collect();
-        (!video_formats.is_empty()).then_some(crate::model::ReplayArchive {
+        let segments = crate::live_dvr::parse_segment_formats(&player, "");
+        log::info!("Replay formats for {video_id}: adaptive={}, segmented={}, dash={}, dvr={:?}",
+            adaptive.len(), segments.is_some(), player["streamingData"]["dashManifestUrl"].is_string(),
+            vd["isLiveDvrEnabled"].as_bool());
+        (!video_formats.is_empty() || segments.is_some()).then_some(crate::model::ReplayArchive {
+            segments,
             video_formats,
             audio_tracks,
         })

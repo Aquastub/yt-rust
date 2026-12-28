@@ -29,6 +29,22 @@ use super::watch::*;
     use super::*;
 
     #[test]
+    fn completed_live_replay_retains_segment_tracks_separately_from_live() {
+        let mut player = json!({
+            "videoDetails": {"isLiveContent": true, "isLive": false, "lengthSeconds": "8738"},
+            "streamingData": {"adaptiveFormats": [
+                {"itag": 299, "mimeType": "video/mp4", "height": 1080, "url": "https://example.test/v", "targetDurationSec": 2},
+                {"itag": 140, "mimeType": "audio/mp4", "url": "https://example.test/a", "targetDurationSec": 2}
+            ]}
+        });
+        let data = build_watch_data("test", player.clone(), None);
+        assert!(data.live_dvr.is_none());
+        assert!(data.replay_archive.unwrap().segments.is_some());
+        player["videoDetails"]["isLiveDvrEnabled"] = json!(false);
+        assert!(build_watch_data("test", player, None).replay_archive.is_none());
+    }
+
+    #[test]
     fn completed_live_replay_keeps_full_direct_tracks_alongside_hls() {
         let player = json!({
             "videoDetails": {"isLiveContent": true, "isLive": false, "lengthSeconds": "8738"},
