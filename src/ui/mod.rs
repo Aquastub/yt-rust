@@ -69,6 +69,7 @@ use tabs::{bg_index_for_visual_tab, plan_tab_move, plan_tab_switch, visual_tab_f
 #[serde(rename_all = "snake_case")]
 pub enum TabStyle {
     #[default]
+    Joined,
     DropShadow,
     Glass,
     BottomBloom,
@@ -86,7 +87,7 @@ pub struct TabGlow {
 
 impl Default for TabGlow {
     fn default() -> Self {
-        Self { enabled: true, all_playing: false, style: TabStyle::DropShadow, intensity: 65 }
+        Self { enabled: true, all_playing: false, style: TabStyle::Joined, intensity: 65 }
     }
 }
 
@@ -98,7 +99,7 @@ impl TabGlow {
             style: if matches!(mode, Some("active" | "all")) {
                 TabStyle::Aurora
             } else {
-                TabStyle::DropShadow
+                TabStyle::Joined
             },
             ..Self::default()
         });
@@ -4599,7 +4600,7 @@ impl eframe::App for YtApp {
             Margin {
                 left: 12,
                 right: 6,
-                top: 12,
+                top: if self.join_home_tab() { 3 } else { 12 },
                 bottom: 14,
             }
         };

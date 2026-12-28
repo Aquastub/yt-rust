@@ -80,6 +80,88 @@ pub(super) fn paint(
     surface(rect, active, opacity, pair, options)
 }
 
+// The shoulders and the body share one mesh. Overlapping shapes would leave
+// dark seams when the top bar uses translucent acrylic or ambient colors.
+fn joined_body(rect: Rect, color: Color32) -> Mesh {
+    let mut mesh = Mesh::default();
+    let mut row = |y: f32, inset: f32, opacity: f32| {
+        let n = mesh.vertices.len() as u32;
+        for (x, alpha) in [
+            (rect.left() + inset - 0.5, 0.0),
+            (rect.left() + inset + 0.5, opacity),
+            (rect.right() - inset - 0.5, opacity),
+            (rect.right() - inset + 0.5, 0.0),
+        ] {
+            mesh.colored_vertex(egui::pos2(x, y), color.gamma_multiply(alpha));
+        }
+        if n > 0 {
+            for i in n..n + 3 {
+                mesh.add_triangle(i - 4, i - 3, i);
+                mesh.add_triangle(i, i - 3, i + 1);
+            }
+        }
+    };
+    let shoulder = 12.0_f32.min(rect.height() * 0.4);
+    let radius = 11.0_f32.min(rect.height() * 0.4);
+    for step in 0..=12 {
+        let a = step as f32 * std::f32::consts::FRAC_PI_2 / 12.0;
+        row(
+            rect.top() + shoulder * (1.0 - a.cos()),
+            shoulder * (a.sin() - 1.0),
+            1.0,
+        );
+    }
+    for step in 0..=12 {
+        let a = step as f32 * std::f32::consts::FRAC_PI_2 / 12.0;
+        let t = a.sin();
+        row(
+            rect.bottom() - radius + (radius - 0.5) * t,
+            radius * (1.0 - a.cos()),
+            1.0,
+        );
+    }
+    row(rect.bottom() + 0.5, radius, 0.0);
+    mesh
+}
+
+fn underglow(rect: Rect, pair: Pair, intensity: f32) -> Mesh {
+    let mut mesh = Mesh::default();
+    // A narrow highlight at the lower edge, with a diffuse falloff beneath it.
+    for (dy, alpha) in [
+        (-5.0, 0.0),
+        (-1.0, 0.13),
+        (-0.5, 0.86),
+        (0.65, 0.86),
+        (1.5, 0.27),
+        (4.0, 0.13),
+        (9.0, 0.0),
+    ] {
+        let n = mesh.vertices.len() as u32;
+        for (t, gain) in [
+            (0.035, 0.0),
+            (0.16, 0.60),
+            (0.30, 1.0),
+            (0.70, 1.0),
+            (0.84, 0.60),
+            (0.965, 0.0),
+        ] {
+            let color =
+                theme::lerp_color(pair[0], pair[1], ((t - 0.30) / 0.40_f32).clamp(0.0, 1.0));
+            mesh.colored_vertex(
+                egui::pos2(rect.left() + t * rect.width(), rect.bottom() + dy),
+                color.gamma_multiply(alpha * gain * intensity),
+            );
+        }
+        if n > 0 {
+            for i in n..n + 5 {
+                mesh.add_triangle(i - 6, i - 5, i);
+                mesh.add_triangle(i, i - 5, i + 1);
+            }
+        }
+    }
+    mesh
+}
+
 pub(in crate::ui) fn surface(
     rect: Rect,
     active: bool,
@@ -87,6 +169,21 @@ pub(in crate::ui) fn surface(
     pair: Pair,
     options: TabGlow,
 ) -> Shape {
+    if options.style == TabStyle::Joined {
+        let mut layers = Vec::with_capacity(2);
+        if active {
+            layers.push(Shape::mesh(joined_body(rect, theme::joined_tab_bg())));
+        }
+        if opacity > 0.0 {
+            let strength = opacity * options.intensity as f32 / 100.0;
+            layers.push(Shape::mesh(underglow(
+                rect,
+                pair,
+                if active { strength } else { strength * 0.56 },
+            )));
+        }
+        return Shape::Vec(layers);
+    }
     let base = if active {
         theme::chip_hover()
     } else {
@@ -117,7 +214,7 @@ pub(in crate::ui) fn surface(
                 return frost.gamma_multiply(alpha)
                     + base.gamma_multiply((1.0 - opacity) * (1.0 - alpha));
             }
-            TabStyle::DropShadow => 0.0,
+            TabStyle::Joined | TabStyle::DropShadow => 0.0,
             TabStyle::BottomBloom => 0.36 * y.powi(4),
             TabStyle::Aurora => 0.38,
         } * strength;
@@ -186,7 +283,7 @@ pub(in crate::ui) fn surface(
                     }
                 } else {
                     let weight = match style {
-                        TabStyle::Glass => 0.0,
+                        TabStyle::Joined | TabStyle::Glass => 0.0,
                         TabStyle::Aurora => 1.0,
                         TabStyle::DropShadow => {
                             if p.y > rect.center().y {
@@ -233,6 +330,42 @@ pub(in crate::ui) fn surface(
 mod tests {
     use super::*;
     #[test]
+    fn joined_tab_extends_outward_at_the_header_and_rounds_inward_at_the_bottom() {
+        let rect = Rect::from_min_size(egui::pos2(20.0, 58.0), vec2(260.0, 37.0));
+        let mesh = joined_body(rect, Color32::from_gray(33));
+        assert!(mesh.is_valid());
+        let first = mesh.vertices.first().unwrap().pos;
+        assert_eq!(first.y, rect.top());
+        assert!(first.x < rect.left() - 11.0);
+        let last = mesh.vertices.last().unwrap().pos;
+        assert!(last.x < rect.right() - 9.0);
+        assert!(last.y <= rect.bottom() + 0.5);
+        let glow = underglow(rect, [Color32::RED, Color32::BLUE], 0.65);
+        assert!(glow.is_valid());
+        assert!(glow.vertices.iter().all(|v| v.pos.y >= rect.bottom() - 5.0
+            && v.pos.x > rect.left()
+            && v.pos.x < rect.right()));
+    }
+
+    #[test]
+    fn joined_tab_keeps_its_shape_on_pause_and_only_lights_secondary_tabs() {
+        let rect = Rect::from_min_size(egui::Pos2::ZERO, vec2(260.0, 37.0));
+        let options = TabGlow::default();
+        for (active, opacity, count) in [
+            (true, 1.0, 2),
+            (true, 0.0, 1),
+            (false, 1.0, 1),
+            (false, 0.0, 0),
+        ] {
+            let Shape::Vec(layers) = surface(rect, active, opacity, [Color32::WHITE; 2], options)
+            else {
+                panic!("expected joined tab")
+            };
+            assert_eq!(layers.len(), count);
+        }
+    }
+
+    #[test]
     fn legacy_modes_restore_independent_scope_and_style() {
         let all = TabGlow::restore(None, Some("all"), false);
         assert!(enabled(all, false));
@@ -249,6 +382,7 @@ mod tests {
         assert!(enabled(TabGlow::default(), true));
         assert!(!enabled(TabGlow::default(), false));
         for style in [
+            TabStyle::Joined,
             TabStyle::DropShadow,
             TabStyle::Glass,
             TabStyle::BottomBloom,

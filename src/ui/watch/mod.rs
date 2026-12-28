@@ -538,6 +538,9 @@ impl YtApp {
         }
         let total_tabs = self.total_player_tabs();
         let outer_clip = ui.clip_rect();
+        // A notice may be laid out between the header and tabs. Never cover it.
+        let join_header = !connected && self.join_home_tab()
+            && (ui.cursor().top() - outer_clip.top()).abs() <= 6.0;
         let player_left = ui.cursor().left();
         let tab_effect = self.tab_effect;
         let tab_video = if connected && tab_effect != crate::mpv::TabEffect::Off && !self.audio_only_mode
@@ -900,7 +903,13 @@ impl YtApp {
                                                     });
                                                 })
                                         });
-                                        let p_rect = pill.response.rect;
+                                        let mut p_rect = pill.response.rect;
+                                        if join_header && !is_dragged {
+                                            p_rect.max.y = p_rect.center().y + 18.0;
+                                            if is_active {
+                                                p_rect.min.y = outer_clip.top();
+                                            }
+                                        }
                                         if let Some(idx) = backdrop {
                                             let mut bounds = p_rect;
                                             bounds.max.y = p_rect.center().y + TAB_BAR_ROW_H * 0.5;
@@ -927,19 +936,27 @@ impl YtApp {
                                                     bg.watch.as_ref().map(|w| (&w.id, bg.mpv.as_ref(), !bg.playback.paused))
                                                 })
                                             };
-                                            if let Some((id, player, playing)) = media {
-                                                if ui.is_rect_visible(p_rect) {
-                                                    let mut painter = ui.painter().clone();
-                                                    let mut clip = outer_clip;
-                                                    if show_arrows {
-                                                        clip.min.x = strip_clip.min.x;
-                                                        clip.max.x = strip_clip.max.x;
-                                                    }
-                                                    painter.set_clip_rect(clip);
-                                                    painter.set(idx, tab_ambient::paint(ui.ctx(), p_rect, tab_idx, id, player, playing, is_active, self.tab_glow));
+                                            let mut lighting = self.tab_glow;
+                                            if !join_header && lighting.style == super::TabStyle::Joined {
+                                                lighting.style = super::TabStyle::BottomBloom;
+                                            }
+                                            if ui.is_rect_visible(p_rect) {
+                                                let mut painter = ui.painter().clone();
+                                                let mut clip = outer_clip;
+                                                if show_arrows {
+                                                    clip.min.x = strip_clip.min.x;
+                                                    clip.max.x = strip_clip.max.x;
                                                 }
-                                            } else if is_active {
-                                                ui.painter().set(idx, egui::Shape::rect_filled(p_rect, radius, theme::chip_hover()));
+                                                painter.set_clip_rect(clip);
+                                                let shape = match media {
+                                                    Some((id, player, playing)) => tab_ambient::paint(
+                                                        ui.ctx(), p_rect, tab_idx, id, player, playing, is_active, lighting,
+                                                    ),
+                                                    None => tab_ambient::surface(
+                                                        p_rect, is_active, 0.0, [Color32::TRANSPARENT; 2], lighting,
+                                                    ),
+                                                };
+                                                painter.set(idx, shape);
                                             }
                                         }
                                         if is_dragged {
@@ -1290,7 +1307,7 @@ impl YtApp {
         if connected {
             ui.add_space(bottom - ui.cursor().top());
         } else {
-            ui.add_space(6.0);
+            ui.add_space(if join_header { 12.0 } else { 6.0 });
         }
 
         if let Some(ci) = close_idx {

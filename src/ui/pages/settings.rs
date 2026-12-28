@@ -1646,7 +1646,7 @@ impl YtApp {
             words,
             group,
             &["settings.appearance.tab_effect", "settings.appearance.tab_effect_desc", "settings.appearance.playing_tab_glow", "settings.appearance.tab_glow_desc", "settings.appearance.tab_glow_all", "settings.appearance.tab_glow_intensity"],
-            "Player tab lighting ambient drop shadow glass bottom bloom aurora background mirror reflection soft blur efek tab cermin pantulan buram",
+            "Player tab lighting ambient joined drop shadow glass bottom bloom aurora background mirror reflection soft blur efek tab cermin pantulan buram",
         );
         let m_glow = settings_match(
             words,
@@ -4220,14 +4220,17 @@ fn tab_style_cards(ui: &mut egui::Ui, options: &mut TabGlow) {
     use crate::ui::watch::tab_ambient;
     use egui::{Align2, vec2};
     let styles = [
+        (TabStyle::Joined, "Joined"),
         (TabStyle::DropShadow, "Drop Shadow"),
         (TabStyle::Glass, "Frosted Glass"),
         (TabStyle::BottomBloom, "Bottom Bloom"),
         (TabStyle::Aurora, "Aurora"),
     ];
     let width = ui.available_width();
-    let columns = if width >= 516.0 {
-        4
+    let columns = if width >= 642.0 {
+        5
+    } else if width >= 384.0 {
+        3
     } else if width >= 250.0 {
         2
     } else {
@@ -4264,6 +4267,13 @@ fn tab_style_cards(ui: &mut egui::Ui, options: &mut TabGlow) {
                 let center = pos2(rect.center().x, rect.top() + 31.0);
                 let tab =
                     Rect::from_center_size(center, vec2((card_w - 46.0).clamp(52.0, 120.0), 26.0));
+                if style == TabStyle::Joined {
+                    let bar = Rect::from_min_max(
+                        pos2(rect.left() + 5.0, tab.top() - 10.0),
+                        pos2(rect.right() - 5.0, tab.top()),
+                    );
+                    painter.rect_filled(bar, egui::CornerRadius { nw: 6, ne: 6, sw: 0, se: 0 }, theme::joined_tab_bg());
+                }
                 let pair = [
                     Color32::from_rgb(48, 175, 255),
                     Color32::from_rgb(243, 91, 192),
