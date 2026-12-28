@@ -1034,21 +1034,8 @@ impl YtApp {
                     self.hold_boost_suppress_click = false;
                 } else if popup_open {
                     self.player_menu = PlayerMenu::None;
-                } else if let Some(mpv) = &self.mpv {
-                    mpv.toggle_pause();
-                    let next_paused = !self.playback.paused;
-                    self.trigger_hud(
-                        if next_paused {
-                            HudIcon::Pause
-                        } else {
-                            HudIcon::Play
-                        },
-                        if next_paused {
-                            i18n::t("playback.paused")
-                        } else {
-                            i18n::t("playback.playing")
-                        },
-                    );
+                } else {
+                    self.toggle_play_pause();
                 }
                 self.last_pointer_move = Instant::now();
             }
@@ -1621,21 +1608,8 @@ impl YtApp {
                 any_interacted = true;
                 if self.is_stream_error_active() {
                     self.reload_active_stream();
-                } else if let Some(mpv) = &self.mpv {
-                    mpv.toggle_pause();
-                    let next_paused = !self.playback.paused;
-                    self.trigger_hud(
-                        if next_paused {
-                            HudIcon::Pause
-                        } else {
-                            HudIcon::Play
-                        },
-                        if next_paused {
-                            i18n::t("playback.paused")
-                        } else {
-                            i18n::t("playback.playing")
-                        },
-                    );
+                } else {
+                    self.toggle_play_pause();
                 }
             }
 
