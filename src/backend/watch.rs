@@ -519,6 +519,57 @@ async fn recover_visionos_vod(
     Some(url)
 }
 
+// A recently ended broadcast can advertise the full duration in videoDetails,
+// while the selected HLS rendition still contains only the tail of the broadcast.
+fn short_hls_replay_duration(media: &str, expected_secs: f64) -> Option<f64> {
+    if !expected_secs.is_finite() || expected_secs <= 2.0 * 3600.0 {
+        return None;
+    }
+    let mut duration = 0.0;
+    for line in media.lines().map(str::trim) {
+        if let Some(extinf) = line.strip_prefix("#EXTINF:") {
+            let secs = extinf.split(',').next()?.trim().parse::<f64>().ok()?;
+            if !secs.is_finite() || secs < 0.0 {
+                return None;
+            }
+            duration += secs;
+        }
+    }
+    (duration > 0.0 && expected_secs - duration > 60.0).then_some(duration)
+}
+
+async fn probe_short_hls_replay(
+    http: &reqwest::Client,
+    master_url: &str,
+    target_height: u32,
+    expected_secs: f64,
+) -> Option<f64> {
+    if !expected_secs.is_finite() || expected_secs <= 2.0 * 3600.0 {
+        return None;
+    }
+    let ua = innertube::VISIONOS_UA;
+    let fetch = |url: String| async move {
+        innertube::fetch_hls_master_text_with_ua(
+            &crate::proxy::client_for_url(http, &url), &url, ua,
+        ).await
+    };
+    let attempt = async {
+        let master = fetch(master_url.to_owned()).await?;
+        let media = if master.contains("#EXTINF:") {
+            master
+        } else {
+            let selected = crate::proxy::select_hls_master(&master, target_height)?;
+            let variant = selected.lines().map(str::trim)
+                .find(|line| !line.is_empty() && !line.starts_with('#'))?;
+            let url = reqwest::Url::parse(master_url).ok()?.join(variant).ok()?;
+            fetch(url.into()).await?
+        };
+        short_hls_replay_duration(&media, expected_secs)
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(3), attempt)
+        .await.ok().flatten()
+}
+
 pub(super) async fn probe_url_ok(http: &reqwest::Client, url: &str, ua: &str) -> bool {
     if url.contains(".m3u8") || url.contains("/manifest/hls") {
         let Ok(resp) = crate::proxy::client_for_url(http, url)
@@ -1874,6 +1925,7 @@ pub(super) async fn resolve_watch_inner(
     let mut blocked_hint = po_mode == PoTokenMode::On || force_skip_anon;
     let mut strict_auth = false;
     let mut sd_fallback: Option<Response> = None;
+    let mut short_replay_fallback: Option<Response> = None;
 
     // Prefer IPv4 for YouTube player API calls so dual-stack ISPs with bot-flagged IPv6 `/64`
     // prefixes get clean IPv4-signed streams (automatically falls back to `http` on IPv6-only).
@@ -1994,13 +2046,18 @@ pub(super) async fn resolve_watch_inner(
                         if let Some((hls, source_label)) = selected {
                             let max_h = max_watch_height(&data);
                             let is_sd_capped = !data.is_live && target_h > 360 && max_h <= 360;
+                            let short_replay = if !data.is_live && client == innertube::PlayerClient::VisionOs {
+                                probe_short_hls_replay(http, &hls, target_h, data.duration_secs).await
+                            } else {
+                                None
+                            };
                             let hint_idx = if quality != PreferredQuality::Best4K {
                                 pick_format_index(&data.video_formats, target_h)
                             } else {
                                 None
                             };
                             let proxied_hls = if let Some(p) = proxy {
-                                if prefetch_blocks > 0 && !data.is_live && !is_sd_capped {
+                                if prefetch_blocks > 0 && !data.is_live && !is_sd_capped && short_replay.is_none() {
                                     p.prefetch_hls_short(&hls, target_h);
                                 }
                                 p.register_hls(&hls, target_h, data.is_live)
@@ -2015,7 +2072,12 @@ pub(super) async fn resolve_watch_inner(
                                 used_ytdlp: false,
                                 stream_source: source_label.clone(),
                             };
-                            if is_sd_capped {
+                            if let Some(duration) = short_replay {
+                                log::warn!(
+                                    "{source_label} replay for {video_id} contains only {duration:.0}s; trying another source"
+                                );
+                                short_replay_fallback = Some(resp);
+                            } else if is_sd_capped {
                                 log::warn!(
                                     "{source_label} for {video_id} only returned {max_h}p; keeping as SD fallback while trying WEB+jsc / yt-dlp HD"
                                 );
@@ -2148,8 +2210,8 @@ pub(super) async fn resolve_watch_inner(
     };
 
     if !allow_ytdlp {
-        if let Some(sd) = sd_fallback {
-            return Ok(sd);
+        if let Some(fallback) = sd_fallback.or(short_replay_fallback) {
+            return Ok(fallback);
         }
         anyhow::bail!(
             "Native InnerTube stream unavailable for {video_id} (yt-dlp skipped for background prefetch)"
@@ -2183,9 +2245,9 @@ pub(super) async fn resolve_watch_inner(
     {
         Ok(yt) => yt,
         Err(err) => {
-            if let Some(sd) = sd_fallback {
-                log::warn!("yt-dlp failed for {video_id} ({err:#}); using SD fallback");
-                return Ok(sd);
+            if let Some(fallback) = sd_fallback.or(short_replay_fallback) {
+                log::warn!("yt-dlp failed for {video_id} ({err:#}); using retained native stream");
+                return Ok(fallback);
             }
             return Err(err);
         }
@@ -2201,9 +2263,9 @@ pub(super) async fn resolve_watch_inner(
         yt.video_formats.len()
     );
     if target_h > 360 && yt_max_h == 0 {
-        if let Some(sd) = sd_fallback {
-            log::warn!("yt-dlp returned no sized video formats for {video_id}; using SD fallback");
-            return Ok(sd);
+        if let Some(fallback) = sd_fallback.or(short_replay_fallback) {
+            log::warn!("yt-dlp returned no sized video formats for {video_id}; using retained native stream");
+            return Ok(fallback);
         }
     }
     let yt_source_label = yt.source_label.clone();
@@ -2313,6 +2375,18 @@ pub fn pick_format_index_for_duration(
 #[cfg(test)]
 mod tests {
     use super::is_anon_ip_bot_block;
+
+    #[test]
+    fn long_replay_detects_a_two_hour_hls_window() {
+        let short = format!("#EXTM3U\n{}#EXT-X-ENDLIST\n", "#EXTINF:6.0,\nsegment.ts\n".repeat(1200));
+        let full = format!("#EXTM3U\n{}#EXT-X-ENDLIST\n", "#EXTINF:6.0,\nsegment.ts\n".repeat(3000));
+
+        assert_eq!(super::short_hls_replay_duration(&short, 18_000.0), Some(7200.0));
+        assert_eq!(super::short_hls_replay_duration(&full, 18_000.0), None);
+        assert_eq!(super::short_hls_replay_duration(&short, 7200.0), None);
+        assert_eq!(super::short_hls_replay_duration(&short, 7220.0), None);
+        assert_eq!(super::short_hls_replay_duration("#EXTM3U\n", 18_000.0), None);
+    }
 
     #[tokio::test]
     async fn missing_vod_master_recovers_only_after_a_working_media_segment() {
