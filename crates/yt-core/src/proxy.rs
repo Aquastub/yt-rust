@@ -325,7 +325,7 @@ pub struct ReplaySegments {
     pub count: u64,
     pub seconds: f64,
     pub ua: String,
-    pub mp4: bool,
+    pub mp4_audio: Option<bool>,
 }
 
 impl ReplaySegments {
@@ -333,15 +333,32 @@ impl ReplaySegments {
         format!("{}{index}{}", self.prefix, self.suffix)
     }
 
+    fn manifest_name(&self) -> &'static str {
+        if self.mp4_audio.is_some() { "index.mpd" } else { "index.m3u8" }
+    }
+
     fn playlist(&self) -> String {
+        // libavformat's HLS demuxer can retain stale fMP4 offsets across seeks.
+        // DASH opens each independently decodable fragment at the requested time.
+        if let Some(audio) = self.mp4_audio {
+            let kind = if audio { "audio" } else { "video" };
+            let last = self.count - 1;
+            let duration = self.count as f64 * self.seconds;
+            let millis = (self.seconds * 1000.0).round() as u64;
+            return format!(r#"<?xml version="1.0" encoding="UTF-8"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" profiles="urn:mpeg:dash:profile:isoff-live:2011" type="static" mediaPresentationDuration="PT{duration}S" minBufferTime="PT2S">
+<Period id="0" start="PT0S"><AdaptationSet contentType="{kind}" mimeType="{kind}/mp4" segmentAlignment="true">
+<Representation id="1" bandwidth="100000"><SegmentTemplate timescale="1000" startNumber="0" endNumber="{last}" media="$Number$.mp4">
+<SegmentTimeline><S t="0" d="{millis}" r="{last}"/></SegmentTimeline></SegmentTemplate></Representation>
+</AdaptationSet></Period></MPD>"#);
+        }
         use std::fmt::Write;
         let mut out = format!(
             "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-TARGETDURATION:{}\n",
             self.seconds.ceil()
         );
-        let ext = if self.mp4 { "mp4" } else { "ts" };
         for i in 0..self.count {
-            let _ = writeln!(out, "#EXTINF:{:.6},\n{i}.{ext}", self.seconds);
+            let _ = writeln!(out, "#EXTINF:{:.6},\n{i}.ts", self.seconds);
         }
         out.push_str("#EXT-X-ENDLIST\n");
         out
@@ -358,9 +375,10 @@ impl StreamProxy {
         if st.replays.len() >= 32 {
             st.replays.pop_front();
         }
+        let name = track.manifest_name();
         st.replays.push_back((id, Arc::new(track)));
         Some(format!(
-            "http://127.0.0.1:{}/replay/{id}/index.m3u8",
+            "http://127.0.0.1:{}/replay/{id}/{name}",
             self.port
         ))
     }
@@ -2201,9 +2219,10 @@ async fn handle_conn(
             return Ok(());
         };
         let head = method.eq_ignore_ascii_case("HEAD");
-        if name == "index.m3u8" {
+        if name == track.manifest_name() {
+            let mime = if track.mp4_audio.is_some() { "application/dash+xml" } else { "application/vnd.apple.mpegurl" };
             let body = track.playlist();
-            write_half.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/vnd.apple.mpegurl\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes()).await?;
+            write_half.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes()).await?;
             if !head {
                 write_half.write_all(body.as_bytes()).await?;
             }
@@ -2238,7 +2257,11 @@ async fn handle_conn(
                 .await?;
             return Ok(());
         }
-        let mime = if track.mp4 { "video/mp4" } else { "video/mp2t" };
+        let mime = match track.mp4_audio {
+            None => "video/mp2t",
+            Some(true) => "audio/mp4",
+            Some(false) => "video/mp4",
+        };
         let length = resp
             .content_length()
             .map(|n| format!("Content-Length: {n}\r\n"))
@@ -2920,8 +2943,16 @@ mod tests {
         let proxy = StreamProxy::start(http.clone()).await.unwrap();
         let track = ReplaySegments {
             prefix: "https://example.test/sq/".into(), suffix: "/seg.ts".into(),
-            seconds: 2.0, count: 4369, ua: String::new(), mp4: false,
+            seconds: 2.0, count: 4369, ua: String::new(), mp4_audio: None,
         };
+        let mut audio = track.clone();
+        audio.mp4_audio = Some(true);
+        let mpd = proxy.register_replay(audio).unwrap();
+        assert!(mpd.ends_with(".mpd"));
+        let xml = http.get(mpd).send().await.unwrap().text().await.unwrap();
+        assert!(xml.contains("PT8738S"));
+        assert!(xml.contains("audio/mp4"));
+        assert!(xml.contains(r#"d="2000" r="4368""#));
         let url = proxy.register_replay(track).unwrap();
         let text = http.get(&url).send().await.unwrap().text().await.unwrap();
         assert_eq!(text.matches("#EXTINF:").count(), 4369);

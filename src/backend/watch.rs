@@ -603,7 +603,7 @@ fn replay_sequence(text: &str, expected: f64, ua: &str) -> Option<ReplaySegments
                 seconds,
                 count: 0,
                 ua: ua.to_owned(),
-                mp4: false,
+                mp4_audio: None,
             });
         }
         let t = track.as_ref()?;
@@ -694,15 +694,15 @@ async fn resolve_segment_replay(
         }) {
             return None;
         }
-        let make = |url: &str| ReplaySegments {
+        let make = |url: &str, audio: bool| ReplaySegments {
             prefix: format!("{url}{}sq=", if url.contains('?') { "&" } else { "?" }),
             suffix: String::new(),
             seconds,
             count,
             ua: ua.to_owned(),
-            mp4: true,
+            mp4_audio: Some(audio),
         };
-        let (v, a) = (make(&video.url), make(&audio.url));
+        let (v, a) = (make(&video.url, false), make(&audio.url, true));
         let (v_ok, a_ok) = tokio::join!(check_replay_track(http, &v), check_replay_track(http, &a));
         (v_ok && a_ok).then_some((v, Some(a)))
     };
@@ -722,7 +722,7 @@ async fn resolve_segment_replay(
         None => None,
     };
     let mut data = data.clone();
-    data.hls_url = Some(video.clone());
+    data.hls_url = audio.is_none().then(|| video.clone());
     data.audio_url = audio.clone();
     data.audio_content_length = 0;
     data.replay_archive = None;
