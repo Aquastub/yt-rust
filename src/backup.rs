@@ -140,6 +140,7 @@ pub struct BackupSettings {
     pub window_material: WindowMaterial,
     #[serde(default)]
     pub playing_tab_glow: bool,
+    pub tab_glow_mode: Option<crate::ui::TabGlow>,
     pub tab_glow_rgb: Option<[u8; 3]>,
     pub tab_effect: Option<crate::mpv::TabEffect>,
     pub ambient_mode: AmbientMode,
@@ -213,6 +214,7 @@ impl Default for BackupSettings {
             accent_from_thumbnail: false,
             window_material: WindowMaterial::default(),
             playing_tab_glow: false,
+            tab_glow_mode: None,
             tab_glow_rgb: None,
             tab_effect: None,
             ambient_mode: AmbientMode::VideoAmbilight,

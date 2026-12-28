@@ -2245,6 +2245,9 @@ impl YtApp {
                     palette,
                     accent_pair,
                 } => {
+                    if width > 0 && height > 0 {
+                        super::watch::tab_ambient::remember_art(ctx, &key, &palette);
+                    }
                     if let Some((dark_rgb, light_rgb)) = accent_pair {
                         let is_playing = self.playing_video_id_for_accent() == Some(key.as_str());
                         if is_playing || self.ambient_requested_key.as_deref() == Some(key.as_str())

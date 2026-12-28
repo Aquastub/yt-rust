@@ -11,7 +11,7 @@ use crate::model::{
 };
 use crate::theme::{self, icon};
 use crate::ytdlp;
-use crate::ui::{SettingsTab, YtApp};
+use crate::ui::{SettingsTab, TabGlow, YtApp};
 
 impl YtApp {
     pub(in crate::ui) fn draw_settings_page(&mut self, ui: &mut egui::Ui) {
@@ -1645,7 +1645,7 @@ impl YtApp {
         let m_tab_effect = settings_match_keys(
             words,
             group,
-            &["settings.appearance.tab_effect", "settings.appearance.tab_effect_desc", "settings.appearance.playing_tab_glow", "settings.appearance.tab_glow_color"],
+            &["settings.appearance.tab_effect", "settings.appearance.tab_effect_desc", "settings.appearance.playing_tab_glow", "settings.appearance.tab_glow_desc", "settings.appearance.tab_glow_active", "settings.appearance.tab_glow_all", "settings.appearance.tab_glow_border", "settings.appearance.tab_glow_color"],
             "Player tab background mirror reflection soft blur efek tab cermin pantulan buram",
         );
         let m_glow = settings_match(
@@ -2211,10 +2211,20 @@ impl YtApp {
                 settings_row(
                     ui,
                     i18n::t("settings.appearance.playing_tab_glow"),
-                    None,
-                    |ui| { settings_toggle(ui, &mut self.playing_tab_glow, "playing_tab_glow"); },
+                    Some(i18n::t("settings.appearance.tab_glow_desc")),
+                    |ui| {
+                        settings_dropdown(ui, "tab_glow_mode", 190.0, &mut self.tab_glow,
+                            [TabGlow::Active, TabGlow::All, TabGlow::Border, TabGlow::Off],
+                            |mode| i18n::t(match mode {
+                                TabGlow::Active => "settings.appearance.tab_glow_active",
+                                TabGlow::All => "settings.appearance.tab_glow_all",
+                                TabGlow::Border => "settings.appearance.tab_glow_border",
+                                TabGlow::Off => "settings.appearance.tab_off",
+                            }),
+                        );
+                    },
                 );
-                if self.playing_tab_glow {
+                if self.tab_glow == TabGlow::Border {
                     settings_divider(ui);
                     settings_row(ui, i18n::t("settings.appearance.tab_glow_color"), None, |ui| {
                         let accent = theme::yt_red_or_accent();
@@ -2410,7 +2420,7 @@ impl YtApp {
             self.show_topbar_brand_text = true;
             self.window_material = WindowMaterial::None;
             self.tab_glow_rgb = None;
-            self.playing_tab_glow = false;
+            self.tab_glow = TabGlow::default();
             self.tab_effect = crate::mpv::TabEffect::default();
             self.ambient_mode = AmbientMode::SoftBlur;
             self.ambient_opacity = 0.28;

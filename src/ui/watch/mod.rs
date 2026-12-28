@@ -3,6 +3,7 @@ mod pip;
 mod player;
 mod popovers;
 mod shorts;
+pub(super) mod tab_ambient;
 mod transcript;
 
 pub(in crate::ui) use transcript::clear_transcript_row_cache;
@@ -583,6 +584,7 @@ impl YtApp {
             return;
         }
         let total_tabs = self.total_player_tabs();
+        let outer_clip = ui.clip_rect();
         let player_left = ui.cursor().left();
         let tab_effect = self.tab_effect;
         let tab_video = if connected && tab_effect != crate::mpv::TabEffect::Off && !self.audio_only_mode
@@ -762,6 +764,8 @@ impl YtApp {
                                         let mut action_btn_rects: [Option<Rect>; 3] = [None; 3];
                                         let mut ghost_bg_icons: Option<(char, char, bool)> = None;
                                         let ghost_label = label_text.clone();
+                                        let ambient = (!connected && !is_dragged && tab_ambient::enabled(self.tab_glow, is_active))
+                                            .then(|| ui.painter().add(egui::Shape::Noop));
                                         let backdrop = (is_active && connected && !is_dragged)
                                             .then(|| ui.painter().add(egui::Shape::Noop));
                                         let pill = ui.scope(|ui| {
@@ -789,7 +793,7 @@ impl YtApp {
                                                 }
                                             }
                                             Frame::new()
-                                                .fill(if is_active && !connected { theme::chip_hover() } else { Color32::TRANSPARENT })
+                                                .fill(if is_active && !connected && ambient.is_none() { theme::chip_hover() } else { Color32::TRANSPARENT })
                                                 .corner_radius(radius)
                                                 .inner_margin(Margin::symmetric(10, 4))
                                                 .show(ui, |ui| {
@@ -962,7 +966,30 @@ impl YtApp {
                                             ui.painter().vline(x, p_rect.center().y - 8.0..=p_rect.center().y + 8.0,
                                                 Stroke::new(1.0, theme::border()));
                                         }
-                                        if self.playing_tab_glow && !connected && !is_dragged {
+                                        if let Some(idx) = ambient {
+                                            let media = if is_active {
+                                                self.watch.as_ref().map(|w| (&w.id, self.mpv.as_ref(), !self.playback.paused))
+                                            } else {
+                                                bg_idx.and_then(|i| self.bg_player_tabs.get(i)).and_then(|bg| {
+                                                    bg.watch.as_ref().map(|w| (&w.id, bg.mpv.as_ref(), !bg.playback.paused))
+                                                })
+                                            };
+                                            if let Some((id, player, playing)) = media {
+                                                if ui.is_rect_visible(p_rect) {
+                                                    let mut painter = ui.painter().clone();
+                                                    let mut clip = outer_clip;
+                                                    if show_arrows {
+                                                        clip.min.x = strip_clip.min.x;
+                                                        clip.max.x = strip_clip.max.x;
+                                                    }
+                                                    painter.set_clip_rect(clip);
+                                                    painter.set(idx, tab_ambient::paint(ui.ctx(), p_rect, tab_idx, id, player, playing, is_active));
+                                                }
+                                            } else if is_active {
+                                                ui.painter().set(idx, egui::Shape::rect_filled(p_rect, radius, theme::chip_hover()));
+                                            }
+                                        }
+                                        if self.tab_glow == super::TabGlow::Border && !connected && !is_dragged {
                                             let playing = if is_active {
                                                 self.watch.is_some() && !self.playback.paused
                                             } else {
