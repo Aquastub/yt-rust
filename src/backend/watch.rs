@@ -13,6 +13,8 @@ use crate::ytdlp;
 
 use super::types::Response;
 
+pub(super) const PARTIAL_REPLAY_SOURCE_SUFFIX: &str = " (partial replay)";
+
 /// Populates or upgrades `data.video_formats` from `data.hls_url` when live, when no direct
 /// video formats were returned, or when direct formats are capped at <=360p (e.g. progressive
 /// `itag 18` alongside an HD VisionOS/Safari HLS master manifest).
@@ -2089,7 +2091,11 @@ pub(super) async fn resolve_watch_inner(
                                 selected_format_idx: hint_idx,
                                 data: Box::new(data),
                                 used_ytdlp: false,
-                                stream_source: source_label.clone(),
+                                stream_source: if short_replay.is_some() {
+                                    format!("{source_label}{PARTIAL_REPLAY_SOURCE_SUFFIX}")
+                                } else {
+                                    source_label.clone()
+                                },
                             };
                             if let Some(duration) = short_replay {
                                 log::warn!(
@@ -2271,8 +2277,13 @@ pub(super) async fn resolve_watch_inner(
     };
 
     if !allow_ytdlp {
-        if let Some(fallback) = sd_fallback.or(short_replay_fallback) {
+        if let Some(fallback) = sd_fallback {
             return Ok(fallback);
+        }
+        // Prefetch may not use yt-dlp. Returning the partial replay here would cache
+        // it as a successful resolution and skip the full search when clicked.
+        if short_replay_fallback.is_some() {
+            log::info!("Deferring partial replay {video_id} to full playback resolution");
         }
         anyhow::bail!(
             "Native InnerTube stream unavailable for {video_id} (yt-dlp skipped for background prefetch)"
