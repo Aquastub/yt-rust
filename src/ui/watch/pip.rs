@@ -186,9 +186,10 @@ impl YtApp {
                             );
                         } else if let Some(mpv) = &self.mpv {
                             if !matches!(self.page, Page::Watch | Page::Shorts) {
-                                mpv.set_tab_ambient_capture(super::tab_ambient::enabled(
-                                    self.tab_glow, previewing_bg_tab.is_none(),
-                                ));
+                                mpv.set_tab_ambient_capture(
+                                    super::tab_ambient::needs_video(self.tab_glow)
+                                        && super::tab_ambient::enabled(self.tab_glow, previewing_bg_tab.is_none()),
+                                );
                             }
                             ui.painter().add(mpv.paint_callback_rounded(vrect, 11.0, 0.0));
                         }

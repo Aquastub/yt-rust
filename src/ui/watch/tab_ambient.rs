@@ -9,6 +9,14 @@ pub(super) fn enabled(mode: TabGlow, active: bool) -> bool {
     mode.enabled && (active || mode.all_playing)
 }
 
+pub(super) fn player_enabled(mode: TabGlow) -> bool {
+    mode.enabled && mode.player_glow && mode.style != TabStyle::Classic
+}
+
+pub(super) fn needs_video(mode: TabGlow) -> bool {
+    mode.enabled && mode.style != TabStyle::Classic && mode.source == TabColor::Video
+}
+
 fn sample(grid: &[[u8; 3]], width: usize) -> Pair {
     let mut sum = [[0f32; 3]; 2];
     for (i, pixel) in grid.iter().enumerate() {
@@ -58,6 +66,44 @@ fn colors(ctx: &Context, id: &str, player: Option<&MpvPlayer>) -> Pair {
             .map(|(_, p)| *p)
     })
     .unwrap_or_else(|| [theme::yt_red_or_accent(); 2])
+}
+
+fn resolve_colors(options: TabGlow, pair: Pair) -> Pair {
+    match options.source {
+        TabColor::Video => pair,
+        TabColor::Accent => [theme::yt_blue(); 2],
+        TabColor::Custom => {
+            let [r, g, b] = options.custom;
+            [Color32::from_rgb(r, g, b); 2]
+        }
+    }
+}
+
+pub(super) fn player_light(
+    ctx: &Context,
+    rect: Rect,
+    index: usize,
+    id: &str,
+    player: Option<&MpvPlayer>,
+    playing: bool,
+    options: TabGlow,
+) -> Shape {
+    let opacity = ctx.animate_bool_with_time(Id::unique(("tab_light", index)), playing, 0.32);
+    if opacity <= 0.0 {
+        return Shape::Noop;
+    }
+    let pair = if needs_video(options) {
+        colors(ctx, id, player)
+    } else {
+        [Color32::TRANSPARENT; 2]
+    };
+    let intensity = opacity * options.intensity as f32 * 0.0055;
+    Shape::mesh(edge_glow(
+        rect,
+        resolve_colors(options, pair),
+        intensity,
+        true,
+    ))
 }
 
 pub(super) fn paint(
@@ -138,6 +184,10 @@ fn joined_body(rect: Rect, fill: impl Fn(f32, f32) -> Color32) -> Mesh {
 }
 
 fn underglow(rect: Rect, pair: Pair, intensity: f32) -> Mesh {
+    edge_glow(rect, pair, intensity, false)
+}
+
+fn edge_glow(rect: Rect, pair: Pair, intensity: f32, top: bool) -> Mesh {
     // A sparse mesh interpolates color and opacity diagonally across wide
     // triangles. Sample the full falloff at short intervals so the highlight
     // stays continuous at fractional display scales and with two-tone video.
@@ -168,10 +218,14 @@ fn underglow(rect: Rect, pair: Pair, intensity: f32) -> Mesh {
         let tint = theme::lerp_color(pair[0], pair[1], (u - 0.2) / 0.6);
         for (row, (dy, alpha)) in PROFILE.iter().enumerate() {
             let i = mesh.vertices.len() as u32;
-            mesh.colored_vertex(
-                egui::pos2(x, rect.bottom() + dy),
-                tint.gamma_multiply(alpha * gain),
-            );
+            // Playing has a two-point gap above it. Keep the halo inside
+            // that gap and feather inward below the highlight.
+            let y = if top {
+                rect.top() + if *dy < 0.0 { dy * 0.4 } else { *dy }
+            } else {
+                rect.bottom() + dy
+            };
+            mesh.colored_vertex(egui::pos2(x, y), tint.gamma_multiply(alpha * gain));
             if column > 0 && row > 0 {
                 let prev = i - PROFILE.len() as u32;
                 mesh.add_triangle(prev - 1, i - 1, prev);
@@ -193,14 +247,7 @@ pub(in crate::ui) fn surface(
     let mut layers = Vec::with_capacity(2);
     let style = options.style;
     let strength = opacity * options.intensity as f32 / 100.0;
-    let pair = match options.source {
-        TabColor::Video => pair,
-        TabColor::Accent => [theme::yt_blue(); 2],
-        TabColor::Custom => {
-            let [r, g, b] = options.custom;
-            [Color32::from_rgb(r, g, b); 2]
-        }
-    };
+    let pair = resolve_colors(options, pair);
     if active && joined {
         let base = theme::joined_tab_bg();
         let dark = theme::is_dark();
@@ -262,6 +309,34 @@ mod tests {
         assert!(glow.vertices.iter().all(|v| v.pos.y >= rect.bottom() - 5.0
             && v.pos.x > rect.left()
             && v.pos.x < rect.right()));
+    }
+
+    #[test]
+    fn player_glow_respects_the_header_gap_and_independent_switch() {
+        let mut mode = TabGlow::default();
+        let rect = Rect::from_min_size(egui::pos2(10.0, 2.0), vec2(260.0, 36.0));
+        let mesh = edge_glow(rect, [Color32::WHITE; 2], 0.55, true);
+        assert!(mesh.is_valid());
+        assert!(
+            mesh.vertices
+                .iter()
+                .all(|v| v.pos.y >= 0.0 && v.pos.y <= rect.top() + 9.0)
+        );
+        assert!(
+            mesh.vertices
+                .iter()
+                .any(|v| v.pos.y < rect.top() && v.color.a() > 0)
+        );
+        assert!(player_enabled(mode));
+        mode.player_glow = false;
+        assert!(!player_enabled(mode) && enabled(mode, true));
+        let json = serde_json::to_string(&mode).unwrap();
+        assert_eq!(serde_json::from_str::<TabGlow>(&json).unwrap(), mode);
+        mode.player_glow = true;
+        mode.source = TabColor::Custom;
+        assert!(player_enabled(mode) && !needs_video(mode));
+        mode.style = TabStyle::Classic;
+        assert!(!player_enabled(mode));
     }
 
     #[test]

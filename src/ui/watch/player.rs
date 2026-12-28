@@ -57,7 +57,13 @@ impl YtApp {
             && !self.audio_only_mode
             && self.watch.is_some();
         if let Some(mpv) = &self.mpv {
-            mpv.set_ambient_capture(use_video_ambilight);
+            if use_video_ambilight {
+                mpv.set_ambient_capture(true);
+            } else {
+                mpv.set_tab_ambient_capture(!is_fullscreen && !is_shorts && !self.audio_only_mode
+                    && self.watch.is_some() && super::tab_ambient::player_enabled(self.tab_glow)
+                    && super::tab_ambient::needs_video(self.tab_glow));
+            }
         }
         if !is_fullscreen && self.ambient_glow && self.watch.is_some() && !is_sliding_short {
             let live_snap = if use_video_ambilight {

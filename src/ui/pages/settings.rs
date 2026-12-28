@@ -1645,7 +1645,7 @@ impl YtApp {
         let m_tab_effect = settings_match_keys(
             words,
             group,
-            &["settings.appearance.tab_effect", "settings.appearance.tab_effect_desc", "settings.appearance.playing_tab_glow", "settings.appearance.tab_glow_desc", "settings.appearance.tab_glow_all", "settings.appearance.tab_glow_intensity"],
+            &["settings.appearance.tab_effect", "settings.appearance.tab_effect_desc", "settings.appearance.playing_tab_glow", "settings.appearance.tab_glow_desc", "settings.appearance.tab_glow_all", "settings.appearance.tab_player_glow", "settings.appearance.tab_glow_intensity"],
             "Player tab lighting ambient joined classic glass bottom glow aurora accent custom color hex warna aksen background mirror reflection soft blur efek tab cermin pantulan buram",
         );
         let m_glow = settings_match(
@@ -2226,6 +2226,11 @@ impl YtApp {
                         settings_row(ui, i18n::t("settings.appearance.tab_glow_all"),
                             Some(i18n::t("settings.appearance.tab_glow_scope_desc")), |ui| {
                                 settings_toggle(ui, &mut self.tab_glow.all_playing, "tab_lighting_all");
+                            });
+                        settings_divider(ui);
+                        settings_row(ui, i18n::t("settings.appearance.tab_player_glow"),
+                            Some(i18n::t("settings.appearance.tab_player_glow_desc")), |ui| {
+                                settings_toggle(ui, &mut self.tab_glow.player_glow, "tab_player_glow");
                             });
                         settings_divider(ui);
                         settings_row(ui, i18n::t("settings.appearance.tab_glow_intensity"), None, |ui| {

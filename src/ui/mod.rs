@@ -91,6 +91,7 @@ pub enum TabColor {
 pub struct TabGlow {
     enabled: bool,
     all_playing: bool,
+    player_glow: bool,
     style: TabStyle,
     source: TabColor,
     custom: [u8; 3],
@@ -102,6 +103,7 @@ impl Default for TabGlow {
         Self {
             enabled: true,
             all_playing: false,
+            player_glow: true,
             style: TabStyle::BottomGlow,
             source: TabColor::Video,
             custom: [62, 166, 255],

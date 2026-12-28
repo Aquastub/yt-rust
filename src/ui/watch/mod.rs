@@ -734,6 +734,9 @@ impl YtApp {
                                         let ghost_label = label_text.clone();
                                         let backdrop = (is_active && !is_dragged && (connected || home_alpha < 1.0))
                                             .then(|| ui.painter().add(egui::Shape::Noop));
+                                        let top_light = (connected && is_active && !is_dragged && home_alpha < 1.0
+                                            && tab_ambient::player_enabled(self.tab_glow))
+                                            .then(|| ui.painter().add(egui::Shape::Noop));
                                         let ambient = (home_alpha > 0.0 && !is_dragged && tab_ambient::enabled(self.tab_glow, is_active))
                                             .then(|| ui.painter().add(egui::Shape::Noop));
                                         let pill = ui.scope(|ui| {
@@ -943,6 +946,18 @@ impl YtApp {
                                             let x = p_rect.left() - spacing / 2.0;
                                             ui.painter().vline(x, p_rect.center().y - 8.0..=p_rect.center().y + 8.0,
                                                 Stroke::new(1.0, theme::border()));
+                                        }
+                                        if let (Some(idx), Some(watch)) = (top_light, self.watch.as_ref()) {
+                                            let mut painter = ui.painter().clone();
+                                            let mut clip = outer_clip;
+                                            clip.min.x = clip.min.x.max(strip_clip.min.x);
+                                            clip.max.x = clip.max.x.min(strip_clip.max.x);
+                                            painter.set_clip_rect(clip);
+                                            painter.multiply_opacity(1.0 - home_alpha);
+                                            painter.set(idx, tab_ambient::player_light(
+                                                ui.ctx(), p_rect, tab_idx, &watch.id, self.mpv.as_ref(),
+                                                !self.playback.paused && !self.watch_loading, self.tab_glow,
+                                            ));
                                         }
                                         if let Some(idx) = ambient {
                                             let media = if is_active {
