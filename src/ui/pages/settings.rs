@@ -1645,8 +1645,8 @@ impl YtApp {
         let m_tab_effect = settings_match_keys(
             words,
             group,
-            &["settings.appearance.tab_effect", "settings.appearance.tab_effect_desc", "settings.appearance.playing_tab_glow", "settings.appearance.tab_glow_desc", "settings.appearance.tab_glow_active", "settings.appearance.tab_glow_all", "settings.appearance.tab_glow_border", "settings.appearance.tab_glow_color"],
-            "Player tab background mirror reflection soft blur efek tab cermin pantulan buram",
+            &["settings.appearance.tab_effect", "settings.appearance.tab_effect_desc", "settings.appearance.playing_tab_glow", "settings.appearance.tab_glow_desc", "settings.appearance.tab_glow_all", "settings.appearance.tab_glow_intensity"],
+            "Player tab lighting ambient drop shadow glass bottom bloom aurora background mirror reflection soft blur efek tab cermin pantulan buram",
         );
         let m_glow = settings_match(
             words,
@@ -2213,28 +2213,20 @@ impl YtApp {
                     i18n::t("settings.appearance.playing_tab_glow"),
                     Some(i18n::t("settings.appearance.tab_glow_desc")),
                     |ui| {
-                        settings_dropdown(ui, "tab_glow_mode", 190.0, &mut self.tab_glow,
-                            [TabGlow::Active, TabGlow::All, TabGlow::Border, TabGlow::Off],
-                            |mode| i18n::t(match mode {
-                                TabGlow::Active => "settings.appearance.tab_glow_active",
-                                TabGlow::All => "settings.appearance.tab_glow_all",
-                                TabGlow::Border => "settings.appearance.tab_glow_border",
-                                TabGlow::Off => "settings.appearance.tab_off",
-                            }),
-                        );
+                        settings_toggle(ui, &mut self.tab_glow.enabled, "tab_lighting_enabled");
                     },
                 );
-                if self.tab_glow == TabGlow::Border {
+                if self.tab_glow.enabled {
+                    ui.add_space(10.0);
+                    tab_style_cards(ui, &mut self.tab_glow);
                     settings_divider(ui);
-                    settings_row(ui, i18n::t("settings.appearance.tab_glow_color"), None, |ui| {
-                        let accent = theme::yt_red_or_accent();
-                        let mut rgb = self.tab_glow_rgb.unwrap_or([accent.r(), accent.g(), accent.b()]);
-                        if ui.color_edit_button_srgb(&mut rgb).changed() {
-                            self.tab_glow_rgb = Some(rgb);
-                        }
-                        if self.tab_glow_rgb.is_some() && settings_pill_btn(ui, i18n::t("common.reset"), None).clicked() {
-                            self.tab_glow_rgb = None;
-                        }
+                    settings_row(ui, i18n::t("settings.appearance.tab_glow_all"),
+                        Some(i18n::t("settings.appearance.tab_glow_scope_desc")), |ui| {
+                            settings_toggle(ui, &mut self.tab_glow.all_playing, "tab_lighting_all");
+                        });
+                    settings_divider(ui);
+                    settings_row(ui, i18n::t("settings.appearance.tab_glow_intensity"), None, |ui| {
+                        settings_slider_u32(ui, "tab_light_strength", &mut self.tab_glow.intensity, 1..=100, 132.0, "%");
                     });
                 }
             }
@@ -2419,7 +2411,6 @@ impl YtApp {
             self.set_app_logo(&ctx, crate::model::AppLogo::default());
             self.show_topbar_brand_text = true;
             self.window_material = WindowMaterial::None;
-            self.tab_glow_rgb = None;
             self.tab_glow = TabGlow::default();
             self.tab_effect = crate::mpv::TabEffect::default();
             self.ambient_mode = AmbientMode::SoftBlur;
@@ -4222,6 +4213,105 @@ pub(super) fn settings_divider(ui: &mut egui::Ui) {
     };
     ui.painter().rect_filled(rect, 0.0, line_col);
     ui.add_space(10.0);
+}
+
+fn tab_style_cards(ui: &mut egui::Ui, options: &mut TabGlow) {
+    use crate::ui::TabStyle;
+    use crate::ui::watch::tab_ambient;
+    use egui::{Align2, vec2};
+    let styles = [
+        (TabStyle::DropShadow, "Drop Shadow"),
+        (TabStyle::Glass, "Frosted Glass"),
+        (TabStyle::BottomBloom, "Bottom Bloom"),
+        (TabStyle::Aurora, "Aurora"),
+    ];
+    let width = ui.available_width();
+    let columns = if width >= 516.0 {
+        4
+    } else if width >= 250.0 {
+        2
+    } else {
+        1
+    };
+    let card_w = ((width + 8.0) / columns as f32 - 8.0).floor();
+    for row in styles.chunks(columns) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            for &(style, name) in row {
+                let (rect, response) = ui.allocate_exact_size(vec2(card_w, 84.0), Sense::click());
+                let response = response.on_hover_cursor(CursorIcon::PointingHand);
+                if response.clicked() {
+                    options.style = style;
+                }
+                let selected = options.style == style;
+                response.widget_info(|| {
+                    egui::WidgetInfo::selected(egui::Role::RadioButton, true, selected, name)
+                });
+                let painter = ui.painter();
+                let accent = theme::yt_blue();
+                let fill = if response.hovered() {
+                    theme::chip_hover()
+                } else {
+                    theme::chip()
+                };
+                painter.rect_filled(rect, 10.0, fill);
+                let stroke = if selected || response.has_focus() {
+                    Stroke::new(1.5, accent)
+                } else {
+                    Stroke::new(1.0, theme::border())
+                };
+                painter.rect_stroke(rect, 10.0, stroke, egui::StrokeKind::Inside);
+                let center = pos2(rect.center().x, rect.top() + 31.0);
+                let tab =
+                    Rect::from_center_size(center, vec2((card_w - 46.0).clamp(52.0, 120.0), 26.0));
+                let pair = [
+                    Color32::from_rgb(48, 175, 255),
+                    Color32::from_rgb(243, 91, 192),
+                ];
+                painter.add(tab_ambient::surface(
+                    tab,
+                    true,
+                    1.0,
+                    pair,
+                    TabGlow { style, ..*options },
+                ));
+                painter.rect_filled(
+                    Rect::from_center_size(center - vec2(6.0, 0.0), vec2(tab.width() * 0.48, 3.0)),
+                    2.0,
+                    theme::text().gamma_multiply(0.72),
+                );
+                painter.text(
+                    tab.right_center() - vec2(11.0, 0.0),
+                    Align2::CENTER_CENTER,
+                    icon::X,
+                    theme::icon_font(10.0),
+                    theme::text_dim(),
+                );
+                if selected {
+                    let check = rect.right_top() + vec2(-13.0, 13.0);
+                    painter.circle_filled(check, 7.0, accent);
+                    painter.text(
+                        check,
+                        Align2::CENTER_CENTER,
+                        icon::CHECK,
+                        theme::icon_font(10.0),
+                        theme::on_accent(),
+                    );
+                }
+                painter.text(
+                    pos2(center.x, rect.bottom() - 17.0),
+                    Align2::CENTER_CENTER,
+                    name,
+                    theme::medium(12.0),
+                    if selected {
+                        theme::text()
+                    } else {
+                        theme::text_dim()
+                    },
+                );
+            }
+        });
+    }
 }
 
 pub(super) fn settings_row(

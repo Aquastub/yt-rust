@@ -67,17 +67,43 @@ use tabs::{bg_index_for_visual_tab, plan_tab_move, plan_tab_switch, visual_tab_f
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum TabGlow {
-    Off,
+pub enum TabStyle {
     #[default]
-    Active,
-    All,
-    Border,
+    DropShadow,
+    Glass,
+    BottomBloom,
+    Aurora,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct TabGlow {
+    enabled: bool,
+    all_playing: bool,
+    style: TabStyle,
+    intensity: u32,
+}
+
+impl Default for TabGlow {
+    fn default() -> Self {
+        Self { enabled: true, all_playing: false, style: TabStyle::DropShadow, intensity: 65 }
+    }
 }
 
 impl TabGlow {
-    fn from_legacy(enabled: bool) -> Self {
-        if enabled { Self::Active } else { Self::Off }
+    fn restore(settings: Option<Self>, mode: Option<&str>, enabled: bool) -> Self {
+        let mut value = settings.unwrap_or_else(|| Self {
+            enabled: mode.map_or(enabled, |s| s != "off"),
+            all_playing: mode == Some("all"),
+            style: if matches!(mode, Some("active" | "all")) {
+                TabStyle::Aurora
+            } else {
+                TabStyle::DropShadow
+            },
+            ..Self::default()
+        });
+        value.intensity = value.intensity.clamp(1, 100);
+        value
     }
 }
 
@@ -537,7 +563,6 @@ pub struct YtApp {
     pub(super) logo_icon_synced: bool,
     pub(super) show_topbar_brand_text: bool,
     pub(super) window_material: WindowMaterial,
-    pub(super) tab_glow_rgb: Option<[u8; 3]>,
     pub(super) tab_glow: TabGlow,
     pub(super) tab_effect: crate::mpv::TabEffect,
     pub(super) ambient_mode: AmbientMode,
@@ -691,7 +716,6 @@ impl YtApp {
         let mut close_to_tray = false;
         let mut minimize_to_tray = false;
         let mut ambient_glow = true;
-        let mut tab_glow_rgb = None;
         let mut tab_glow = TabGlow::default();
         let mut tab_effect = crate::mpv::TabEffect::default();
         let mut audio_spectrum_enabled = true;
@@ -847,10 +871,13 @@ impl YtApp {
             if let Some(ag) = storage.get_string("ambient_glow") {
                 ambient_glow = ag != "0";
             }
-            tab_glow_rgb = storage.get_string("tab_glow_rgb").and_then(|s| crate::model::parse_hex_rgb(&s));
-            tab_glow = storage.get_string("tab_glow_mode")
-                .and_then(|s| serde_json::from_str(&s).ok())
-                .unwrap_or_else(|| TabGlow::from_legacy(storage.get_string("playing_tab_glow").as_deref() != Some("0")));
+            let legacy_mode = storage.get_string("tab_glow_mode")
+                .and_then(|s| serde_json::from_str::<String>(&s).ok());
+            tab_glow = TabGlow::restore(
+                storage.get_string("tab_lighting").and_then(|s| serde_json::from_str(&s).ok()),
+                legacy_mode.as_deref(),
+                storage.get_string("playing_tab_glow").as_deref() != Some("0"),
+            );
             tab_effect = storage.get_string("tab_effect")
                 .and_then(|json| serde_json::from_str(&json).ok())
                 .unwrap_or_else(|| crate::mpv::TabEffect::from_legacy_glow(ambient_glow));
@@ -1589,7 +1616,6 @@ impl YtApp {
             logo_icon_synced: false,
             show_topbar_brand_text,
             window_material,
-            tab_glow_rgb,
             tab_glow,
             tab_effect,
             ambient_mode,
@@ -4312,9 +4338,8 @@ impl eframe::App for YtApp {
             if self.show_topbar_brand_text { "1" } else { "0" }.into(),
         );
         storage.set_string("window_material", self.window_material.key().into());
-        storage.set_string("tab_glow_rgb", self.tab_glow_rgb.map(crate::model::format_hex_rgb).unwrap_or_default());
         if let Ok(mode) = serde_json::to_string(&self.tab_glow) {
-            storage.set_string("tab_glow_mode", mode);
+            storage.set_string("tab_lighting", mode);
         }
         if let Ok(json) = serde_json::to_string(&self.tab_effect) {
             storage.set_string("tab_effect", json);
