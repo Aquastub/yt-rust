@@ -197,9 +197,20 @@ impl ChannelNotificationParams {
     }
 }
 
+/// A members-only stream may also be live.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NotificationKind {
+    #[default]
+    Regular,
+    Mention,
+    Reply,
+    Members,
+}
+
 /// Entry from InnerTube `notification/get_notification_menu`.
 #[derive(Clone, Debug, Default)]
 pub struct NotificationMenuItem {
+    pub kind: NotificationKind,
     pub message: String,
     pub sent_time_text: String,
     pub section: Option<String>,
