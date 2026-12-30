@@ -2449,7 +2449,7 @@ impl YtApp {
         let m_hw = settings_match(
             words,
             group,
-            "Hardware decoding hwdec libmpv video engine auto-copy software",
+            "Hardware decoding hwdec libmpv video engine auto-copy software renderer D3D11 OpenGL render otomatis",
         );
         let m_mpv = settings_match(words, group, "libmpv-2.dll status download video engine");
         let m_tools = settings_match(
@@ -2460,6 +2460,8 @@ impl YtApp {
         if !m_dl && !m_hw && !m_mpv && !m_tools {
             return false;
         }
+        #[cfg(windows)]
+        let previous_renderer = self.shared_renderer_auto;
         let mut reset_clicked = false;
         settings_group_frame_ex(
             ui,
@@ -2552,6 +2554,18 @@ impl YtApp {
                         mpv.set_hwdec(self.hwdec_mode);
                     }
                     self.toast(format!("hwdec: {}", self.hwdec_mode.mpv_value()));
+                }
+                #[cfg(windows)]
+                {
+                    settings_divider(ui);
+                    settings_row(
+                        ui,
+                        i18n::t("settings.engine.shared_auto"),
+                        Some(i18n::t("settings.engine.shared_auto_desc")),
+                        |ui| {
+                            settings_toggle(ui, &mut self.shared_renderer_auto, "shared_renderer_auto");
+                        },
+                    );
                 }
             }
             if m_mpv {
@@ -2669,10 +2683,19 @@ impl YtApp {
         if reset_clicked {
             self.download_dir.clear();
             self.hwdec_mode = HwdecMode::AutoCopy;
+            self.shared_renderer_auto = true;
             if let Some(mpv) = &self.mpv {
                 mpv.set_hwdec(self.hwdec_mode);
             }
             self.toast(i18n::t("settings.engine.reset_toast"));
+        }
+        #[cfg(windows)]
+        if self.shared_renderer_auto != previous_renderer {
+            self.toast(i18n::t(if self.shared_renderer_auto == self.shared_renderer_at_start {
+                "settings.engine.renderer_restored"
+            } else {
+                "settings.engine.renderer_restart"
+            }));
         }
         true
     }

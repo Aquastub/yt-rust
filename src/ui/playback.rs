@@ -1226,11 +1226,11 @@ impl YtApp {
 
         let pointer_down = ctx.input(|i| i.pointer.primary_down());
         if !pointer_down {
-            self.snapshot_win_pip_geometry(ctx);
             let due = self
                 .win_pip_monitor_check_at
                 .is_none_or(|t| Instant::now() >= t);
             if due {
+                self.snapshot_win_pip_geometry(ctx);
                 self.ensure_pip_on_visible_monitor(ctx);
                 self.win_pip_monitor_check_at = Some(Instant::now() + Duration::from_millis(1200));
             }
@@ -2052,7 +2052,7 @@ impl YtApp {
         self.poll_adaptive_quality(is_remote_watch, is_live, is_bg_tab);
         // Background tabs aren't rendered to GL, so their `presented_frames` counter stays flat
         // while video decoding continues; never misclassify them as a frozen GPU decoder.
-        if is_bg_tab {
+        if is_bg_tab || self.playback.native_window {
             self.frame_stall_since = None;
         } else {
             self.check_frozen_video_decoder(is_live);
@@ -2126,6 +2126,7 @@ impl YtApp {
         let pos = self.playback.time_pos.max(0.0);
         if !v_url.is_empty() {
             if let Some(m) = &self.mpv {
+                log::warn!("Decoder watchdog switching to software after {:.1}s without presented frames (audio advanced {:.1}s)", elapsed.as_secs_f64(), advanced);
                 m.set_hwdec(HwdecMode::Software);
                 m.load_stream(&v_url, a_url.as_deref(), Some(pos));
                 m.set_speed(self.speed);
@@ -2478,6 +2479,25 @@ impl YtApp {
     }
 
     pub(super) fn poll_playback_and_sponsorblock(&mut self, ctx: &egui::Context) {
+        #[cfg(windows)]
+        if !self.watch_loading && self.watch.is_some()
+            && self.mpv.as_ref().is_some_and(|m| m.shared_failed())
+        {
+            // Remote reload recreates the player. Local reload normally reuses it.
+            if self.watch.as_ref().is_some_and(|w| w.id.starts_with("local:")) {
+                let pos = self.playback.time_pos;
+                let paused = self.playback.paused;
+                let old = self.mpv.take();
+                self.retire_mpv(old);
+                if !self.ensure_active_mpv(false) {
+                    return;
+                }
+                self.playback.time_pos = pos;
+                self.playback.paused = paused;
+            }
+            self.reload_active_stream();
+            return;
+        }
         self.poll_waiting_room(ctx);
         crate::diag::set_ui_subphase(crate::diag::UiSubPhase::PollSleepTimer);
         match self.sleep_timer {
@@ -2675,7 +2695,9 @@ impl YtApp {
             ctx.request_repaint_after(Duration::from_millis(200));
         }
         crate::diag::set_ui_subphase(crate::diag::UiSubPhase::PollLiveChat);
-        if self.page == Page::Watch || (self.page == Page::Shorts && !self.shorts_grid_view) {
+        if !self.fullscreen
+            && (self.page == Page::Watch || (self.page == Page::Shorts && !self.shorts_grid_view))
+        {
             self.maybe_check_dropboard(false);
         }
 
